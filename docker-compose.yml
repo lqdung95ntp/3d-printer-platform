@@ -1,0 +1,95 @@
+services:
+  # =========================================================================
+  # BeE Printer Platform - Open Source Core (AGPLv3)
+  # Multi-brand management for Bambu Lab, Klipper, Prusa & Elegoo printers
+  # =========================================================================
+  core:
+    image: ghcr.io/lqdung95ntp/bee-core:latest
+    container_name: bee-platform-core
+    restart: unless-stopped
+    ports:
+      - "${BEE_PORT:-8000}:8000"
+    environment:
+      - BEE_PRO_URL=http://pro:8001
+      - DISCOVERY_EXTRA_SUBNETS=${DISCOVERY_EXTRA_SUBNETS:-192.168.1.0/24}
+      - SELF_UPDATE_ENABLED=${SELF_UPDATE_ENABLED:-true}
+      - WATCHTOWER_URL=http://watchtower:8080
+      - WATCHTOWER_TOKEN=${WATCHTOWER_TOKEN:-bee-platform-watchtower-token}
+      - PYTHONUNBUFFERED=1
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+    volumes:
+      - ${DATA_PATH:-./data}/core:/app/data
+    tmpfs:
+      - /tmp:size=64M
+      - /app/logs:size=32M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - bee-network
+
+  # =========================================================================
+  # BeE Printer Platform - Commercial Pro Sidecar (Proprietary / Closed Source)
+  # Isolated service handling Auto Swap PEI, Smart Power & Xiaozhi AI Voice
+  # =========================================================================
+  pro:
+    image: ghcr.io/lqdung95ntp/bee-pro:latest
+    container_name: bee-platform-pro
+    restart: unless-stopped
+    ports:
+      - "${BEE_PRO_PORT:-8001}:8001"
+    environment:
+      - BEE_PRO_CORE_API_URL=http://core:8000
+      - BEE_PRO_CORE_API_KEY=${BEE_PRO_CORE_API_KEY:-}
+      - BEE_PRO_DATA_DIR=/app/data
+      - BEE_PRO_LICENSE_FILE=/app/data/bee_license.key
+      - PYTHONUNBUFFERED=1
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+    volumes:
+      - ${DATA_PATH:-./data}/pro:/app/data
+    tmpfs:
+      - /tmp:size=32M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "3"
+    depends_on:
+      - core
+    networks:
+      - bee-network
+
+  # =========================================================================
+  # BeE Printer Platform - Automated & On-Demand Safe Update (Watchtower)
+  # Internal-only HTTP API (port 8080 is NOT published to the host, so it
+  # never conflicts with BEE_PORT=8080). Triggered by Core UI "Update now"
+  # or Core's Safe Auto-Update scheduler once all printers/uploads are idle.
+  # =========================================================================
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: bee-platform-watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - DOCKER_API_VERSION=1.44
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_ROLLING_RESTART=true
+      - WATCHTOWER_HTTP_API_UPDATE=true
+      - WATCHTOWER_HTTP_API_METRICS=true
+      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_TOKEN:-bee-platform-watchtower-token}
+      # Periodic polling is off by default so Core's Safe Auto-Update triggers
+      # updates only after verifying no active uploads, dispatches, or PEI swaps.
+      # Uncomment both lines below if you prefer Watchtower's built-in cron:
+      # - WATCHTOWER_HTTP_API_PERIODIC_POLLS=true
+      # - WATCHTOWER_SCHEDULE=0 0 3 * * *
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+    command: bee-platform-pro bee-platform-core
+    networks:
+      - bee-network
+
+networks:
+  bee-network:
+    driver: bridge
