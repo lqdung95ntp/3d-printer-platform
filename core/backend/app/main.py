@@ -6913,6 +6913,7 @@ PUBLIC_API_ROUTES = {
     # Public UI preferences needed for UI rendering before login (farm branding, date/time format, etc.)
     "/api/v1/settings/ui-preferences",
     # Pro Platform license & status endpoints
+    "/api/v1/pro/device-id",
     "/api/v1/pro/status",
     "/api/v1/pro/license/activate",
     "/api/v1/pro/peripherals/kits/models",

@@ -842,6 +842,22 @@ async def add_to_queue(
     current_user: User | None = RequirePermissionIfAuthEnabled(Permission.QUEUE_CREATE),
 ):
     """Add an item to the print queue."""
+    variant_skipped = [
+        oid
+        for v in (data.variants or [])
+        for oid in (v.skipped_objects or [])
+    ]
+    requested_skipped = list(data.skipped_objects or []) + variant_skipped
+    if requested_skipped:
+        from backend.app.services.skip_objects_guard import require_pro_skip_objects_access
+
+        await require_pro_skip_objects_access(
+            db=db,
+            printer_id=data.printer_id,
+            object_ids=requested_skipped,
+            mode="pre_print",
+        )
+
     # Normalize target_model (e.g., "Bambu Lab X1E" / "C13" -> "X1E").
     # normalize_model_name resolves internal codes first: the previous
     # `normalize_printer_model(x) or normalize_printer_model_id(x)` chain never
@@ -2126,6 +2142,15 @@ async def update_queue_item(
         )
 
     if "skipped_objects" in update_data:
+        if update_data["skipped_objects"]:
+            from backend.app.services.skip_objects_guard import require_pro_skip_objects_access
+
+            await require_pro_skip_objects_access(
+                db=db,
+                printer_id=update_data.get("printer_id", item.printer_id),
+                object_ids=update_data["skipped_objects"],
+                mode="pre_print",
+            )
         update_data["skipped_objects"] = (
             json.dumps(update_data["skipped_objects"]) if update_data["skipped_objects"] else None
         )

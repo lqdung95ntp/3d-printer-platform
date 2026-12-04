@@ -311,23 +311,23 @@ async def get_pro_status():
         "sidecar_version": "Offline",
         "device_id": current_device_id,
         "license": {
-            "is_active": True,
-            "plan": "solo",
-            "customer": "Solo Maker",
-            "max_printers": 1,
+            "is_active": False,
+            "plan": "community",
+            "customer": "Community Edition",
+            "max_printers": 0,
             "expires_at": 0,
             "device_id": current_device_id,
-            "message": "Solo Edition active (Free Lifetime for 1 printer with full Pro features).",
-            "features": ["swap_pei", "smart_power", "skip_objects", "xiaozhi_voice", "basic_monitoring", "basic_queue"],
+            "message": "BeE PRO Sidecar is offline. Start the bee-pro container to enable BeE PRO features.",
+            "features": ["basic_monitoring", "basic_queue"],
         },
         "engines": {
-            "auto_swap_pei": True,
-            "smart_power": True,
-            "xiaozhi_voice": True,
+            "auto_swap_pei": False,
+            "smart_power": False,
+            "xiaozhi_voice": False,
         },
         "fleet": {
             "total_printers": 0,
-            "quota": 1,
+            "quota": 0,
         },
     }
 

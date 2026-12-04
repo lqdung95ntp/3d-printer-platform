@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # BeE Printer Platform - Official 1-Command Windows PowerShell Installer
 # Supported OS: Windows 10, Windows 11 (PowerShell 5.1+)
 # Website: https://beestemsolutions.com.vn
@@ -325,7 +325,24 @@ if (Test-Path $envFilePath) {
         $wtToken = ($rngBytes | ForEach-Object { $_.ToString("x2") }) -join ""
         $suffix = if ($envContent.EndsWith("`n")) { "" } else { "`n" }
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllText($envFilePath, "${envContent}${suffix}WATCHTOWER_TOKEN=${wtToken}`n", $utf8NoBom)
+        $envContent = "${envContent}${suffix}WATCHTOWER_TOKEN=${wtToken}`n"
+        [System.IO.File]::WriteAllText($envFilePath, $envContent, $utf8NoBom)
+    }
+    # Ensure a deterministic host-hardware BEE_DEVICE_ID is shared by both Core & Pro containers
+    if ($envContent -notmatch "(?m)^BEE_DEVICE_ID=") {
+        try {
+            $machineGuid = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Cryptography" -Name "MachineGuid" -ErrorAction Stop).MachineGuid
+            if ($machineGuid) {
+                $rawSeed = "win:$($machineGuid.ToString().Trim())"
+                $sha256 = [System.Security.Cryptography.SHA256]::Create()
+                $hashBytes = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($rawSeed))
+                $hexHash = (($hashBytes | ForEach-Object { $_.ToString("X2") }) -join "").Substring(0, 12)
+                $beeDeviceId = "BEE-DEV-${hexHash}"
+                $suffix = if ($envContent.EndsWith("`n")) { "" } else { "`n" }
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText($envFilePath, "${envContent}${suffix}BEE_DEVICE_ID=${beeDeviceId}`n", $utf8NoBom)
+            }
+        } catch {}
     }
 }
 

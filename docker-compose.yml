@@ -11,6 +11,7 @@ services:
       - "${BEE_PORT:-8000}:8000"
     environment:
       - BEE_PRO_URL=http://pro:8001
+      - BEE_DEVICE_ID=${BEE_DEVICE_ID:-}
       - DISCOVERY_EXTRA_SUBNETS=${DISCOVERY_EXTRA_SUBNETS:-192.168.1.0/24}
       - SELF_UPDATE_ENABLED=${SELF_UPDATE_ENABLED:-true}
       - WATCHTOWER_URL=http://watchtower:8080
@@ -43,6 +44,7 @@ services:
     environment:
       - BEE_PRO_CORE_API_URL=http://core:8000
       - BEE_PRO_CORE_API_KEY=${BEE_PRO_CORE_API_KEY:-}
+      - BEE_DEVICE_ID=${BEE_DEVICE_ID:-}
       - BEE_PRO_DATA_DIR=/app/data
       - BEE_PRO_LICENSE_FILE=/app/data/bee_license.key
       - PYTHONUNBUFFERED=1

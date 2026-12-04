@@ -2410,9 +2410,10 @@ class PrintScheduler:
 
         original_file_path = file_path
 
-        # Pre-strip skipped objects from G-code to prevent nozzle pausing/oozing (#skip-object-dwell)
+        # Pre-strip skipped objects exclusively via Bee Pro Sidecar (proprietary BeE PRO feature).
         stripped_path = None
         skipped_objs = None
+        skip_authorized = False
         if getattr(item, "skipped_objects", None):
             try:
                 skipped_objs = (
@@ -2425,7 +2426,10 @@ class PrintScheduler:
 
         if skipped_objs:
             try:
-                from backend.app.utils.gcode_stripper import strip_skipped_objects_from_file
+                from backend.app.services.skip_objects_guard import (
+                    count_fleet_printers,
+                    strip_skipped_objects_via_pro,
+                )
 
                 printable_objs = None
                 if archive and getattr(archive, "file_metadata", None) and isinstance(archive.file_metadata, dict):
@@ -2444,22 +2448,35 @@ class PrintScheduler:
                     except Exception as exc:
                         logger.debug("Failed to set printable objects on printer client: %s", exc)
 
-                stripped_path = strip_skipped_objects_from_file(
+                total_printers = await count_fleet_printers(db)
+                skip_authorized, stripped_path, skip_err = await strip_skipped_objects_via_pro(
                     file_path=file_path,
                     skipped_objects=skipped_objs,
                     printable_objects=printable_objs,
                     plate_id=item.plate_id or 1,
+                    printer_id=item.printer_id,
+                    total_printers=total_printers,
                 )
-                if stripped_path:
+                if not skip_authorized:
+                    logger.warning(
+                        "Queue item %s: Pre-print Skip Objects blocked (%s). Proceeding without skipping objects.",
+                        item.id,
+                        skip_err,
+                    )
+                    skipped_objs = None
+                    stripped_path = None
+                elif stripped_path:
                     file_path = stripped_path
                     logger.info(
-                        "Queue item %s: Pre-stripped %d skipped objects from %s",
+                        "Queue item %s: Pre-stripped %d skipped objects via Bee Pro Sidecar (%s)",
                         item.id,
                         len(skipped_objs),
                         file_path.name,
                     )
             except Exception as e:
-                logger.warning("Queue item %s: Failed to pre-strip skipped objects: %s", item.id, e)
+                logger.warning("Queue item %s: Failed to pre-strip skipped objects via Pro: %s", item.id, e)
+                skipped_objs = None
+                stripped_path = None
 
         # G-code injection for auto-print systems (#422)
         injected_path = None
@@ -2767,16 +2784,11 @@ class PrintScheduler:
 
             logger.info("Queue item %s: Print started successfully - %s", item.id, filename)
 
-            # Queue any skipped objects so they are sent to the printer on print start.
-            # If the file was pre-stripped, G-code for skipped objects was already excised;
-            # avoid sending runtime MQTT skip_objects command which causes firmware dwell pauses.
-            if getattr(item, "skipped_objects", None):
+            # Queue any authorized skipped objects so they are reflected on the printer on print start.
+            # Never skip objects unless Bee Pro Sidecar explicitly authorized the request.
+            if skip_authorized and skipped_objs:
                 try:
-                    skip_ids = (
-                        json.loads(item.skipped_objects)
-                        if isinstance(item.skipped_objects, str)
-                        else item.skipped_objects
-                    )
+                    skip_ids = skipped_objs
                     if skip_ids:
                         client = printer_manager.get_client(item.printer_id)
                         if client:

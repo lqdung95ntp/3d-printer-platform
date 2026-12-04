@@ -3800,6 +3800,16 @@ async def reprint_archive(
     if not printer_manager.is_connected(printer_id):
         raise HTTPException(400, "Printer is not connected")
 
+    if body.skipped_objects:
+        from backend.app.services.skip_objects_guard import require_pro_skip_objects_access
+
+        await require_pro_skip_objects_access(
+            db=db,
+            printer_id=printer_id,
+            object_ids=body.skipped_objects,
+            mode="pre_print",
+        )
+
     if not archive.file_path:
         raise HTTPException(
             404,

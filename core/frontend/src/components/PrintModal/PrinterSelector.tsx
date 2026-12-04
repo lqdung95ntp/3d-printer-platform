@@ -1,4 +1,5 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useQueryClient, useQueries } from '@tanstack/react-query';
 import {
   Printer as PrinterIcon,
@@ -6,23 +7,27 @@ import {
   AlertCircle,
   AlertTriangle,
   Check,
-  Circle,
+  ChevronDown,
   RefreshCw,
   Wand2,
   Users,
 } from 'lucide-react';
 import { api, type PrinterStatus } from '../../api/client';
-import { getColorName } from '../../utils/colors';
+import { disambiguateColorNames, getColorName, isLightColor } from '../../utils/colors';
 import { sortPrintersDefault } from '../../utils/printerSort';
 import {
-  normalizeColorForCompare,
-  colorsAreSimilar,
-  autoMatchFilament,
+  effectivePreferLowest,
   filterFilamentsByNozzle,
+  FTS_INLET_SIDE,
 } from '../../utils/amsHelpers';
+import {
+  buildFilamentComparison,
+  type FilamentRequirement,
+} from '../../hooks/useFilamentMapping';
+import { SpoolGraphic } from './SpoolGraphic';
+import { useFilamentLabels } from './useFilamentLabels';
 import type { PrinterSelectorProps, AssignmentMode } from './types';
 import type { PrinterMappingResult, PerPrinterConfig } from '../../hooks/useMultiPrinterFilamentMapping';
-import type { FilamentRequirement, LoadedFilament } from '../../hooks/useFilamentMapping';
 
 interface PrinterSelectorWithMappingProps extends PrinterSelectorProps {
   /** Per-printer mapping results (only used when multiple printers selected) */
@@ -54,6 +59,7 @@ const AVAILABLE_STATES = new Set(['IDLE', 'FINISH', 'FAILED']);
 
 /**
  * Inline AMS mapping editor for a single printer.
+ * Uses the same Bambu Studio visual spool cards and slot picker popup as FilamentMapping.
  */
 function InlineMappingEditor({
   printerResult,
@@ -64,8 +70,22 @@ function InlineMappingEditor({
   filamentReqs: FilamentRequirement[];
   onUpdateConfig: (config: Partial<PerPrinterConfig>) => void;
 }) {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [selectedCardIndex, setSelectedCardIndex] = useState<number>(0);
+  const [openDropdownIdx, setOpenDropdownIdx] = useState<number | null>(null);
+  const cardsContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (cardsContainerRef.current && !cardsContainerRef.current.contains(event.target as Node)) {
+        setOpenDropdownIdx(null);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const handleSlotChange = (slotId: number, value: string) => {
     if (slotId <= 0) return;
@@ -95,45 +115,213 @@ function InlineMappingEditor({
     }
   };
 
-  // Compute current slot assignments
-  const slotAssignments = filamentReqs.map((req) => {
-    const slotId = req.slot_id || 0;
-    const currentMapping = printerResult.config.manualMappings[slotId];
+  const printerStatus = printerResult.status;
+  const loadedFilaments = printerResult.loadedFilaments;
+  const ftsInstalled = printerStatus?.fila_switch?.installed === true;
+  const amsSwitchInlet = printerStatus?.ams_switch_inlet;
+  const ftsInletForAms = (amsId: number): 'A' | 'B' | null =>
+    (ftsInstalled && amsSwitchInlet?.[String(amsId)]) || null;
 
-    let loaded: LoadedFilament | undefined;
-    let isManual = false;
+  const cachedSettings = queryClient.getQueryData<{ prefer_lowest_filament?: boolean }>(['settings']);
+  const gatedPreferLowest = effectivePreferLowest(
+    cachedSettings?.prefer_lowest_filament,
+    printerStatus?.ams_filament_backup,
+  );
 
-    if (currentMapping !== undefined) {
-      loaded = printerResult.loadedFilaments.find((f) => f.globalTrayId === currentMapping);
-      isManual = true;
-    } else {
-      const usedTrayIds = new Set<number>(Object.values(printerResult.config.manualMappings));
-      const cachedSettings = queryClient.getQueryData<{ prefer_lowest_filament?: boolean }>(['settings']);
-      loaded = autoMatchFilament(req, printerResult.loadedFilaments, usedTrayIds, cachedSettings?.prefer_lowest_filament) as LoadedFilament | undefined;
+  const filamentComparison = useMemo(
+    () =>
+      buildFilamentComparison(
+        { filaments: filamentReqs },
+        loadedFilaments,
+        printerResult.config.manualMappings,
+        gatedPreferLowest,
+        printerResult.inventoryByTrayId,
+        ftsInstalled,
+      ),
+    [
+      filamentReqs,
+      loadedFilaments,
+      printerResult.config.manualMappings,
+      gatedPreferLowest,
+      printerResult.inventoryByTrayId,
+      ftsInstalled,
+    ],
+  );
+
+  const filamentLabels = useFilamentLabels(filamentReqs);
+  const isDualNozzle = filamentReqs.some((f) => f.nozzle_id != null);
+  const isMultiColor = filamentReqs.length > 1;
+  const hasUnassignedSlots = isMultiColor && filamentComparison.some((f) => !f.loaded);
+  const hasTypeMismatch = filamentComparison.some((f) => f.status === 'mismatch');
+
+  const sameInletWarning = useMemo(() => {
+    if (!ftsInstalled) return null;
+    const inlets = new Set<string>();
+    for (const item of filamentComparison) {
+      if (!item.loaded || item.loaded.isExternal) return null;
+      const inlet = ftsInletForAms(item.loaded.amsId);
+      if (!inlet) return null;
+      inlets.add(inlet);
+    }
+    if (filamentComparison.length < 2 || inlets.size !== 1) return null;
+    return [...inlets][0];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ftsInstalled, amsSwitchInlet, filamentComparison]);
+
+  const hasAms = Boolean(
+    (printerStatus?.ams_exists ?? false) ||
+    (printerStatus?.ams && printerStatus.ams.length > 0) ||
+    loadedFilaments.some((f) => !f.isExternal),
+  );
+
+  // Bambu Studio AMS Units & Slot grid data
+  const amsUnitsData = useMemo(() => {
+    const amsList: Array<{
+      amsId: number;
+      amsName: string;
+      isHt: boolean;
+      slots: Array<{
+        trayLabel: string;
+        trayIdx: number;
+        isLoaded: boolean;
+        color?: string;
+        type?: string;
+        globalTrayId?: number;
+        fullLabel: string;
+      }>;
+    }> = [];
+
+    const amsUnits =
+      printerStatus?.ams && printerStatus.ams.length > 0
+        ? printerStatus.ams
+        : Array.from(new Set(loadedFilaments.filter((f) => !f.isExternal).map((f) => f.amsId))).map(
+            (id) => ({ id, tray: [] as unknown[] }),
+          );
+
+    amsUnits.forEach((unit, amsIdx) => {
+      const amsId = unit.id;
+      const isSnapmakerU1 = (unit as { module_type?: string }).module_type === 'snapmaker_u1';
+      const amsLetter = String.fromCharCode(65 + amsId);
+      const isHt = unit.tray?.length === 1;
+      const slotCount = isHt ? 1 : 4;
+      const slots = [];
+
+      for (let trayIdx = 0; trayIdx < slotCount; trayIdx++) {
+        const trayLabel = isSnapmakerU1 ? `E${trayIdx + 1}` : `${amsLetter}${trayIdx + 1}`;
+        const loaded = loadedFilaments.find(
+          (f) => !f.isExternal && f.amsId === amsId && f.trayId === trayIdx,
+        );
+        if (loaded) {
+          const remainingWeight = printerResult.inventoryByTrayId?.get(loaded.globalTrayId);
+          const remainingLabel = remainingWeight != null ? ` - ${remainingWeight}g` : '';
+          const ftsInlet = ftsInletForAms(loaded.amsId);
+          const ftsBadge = ftsInlet == null ? '' : ` [${FTS_INLET_SIDE[ftsInlet]}]`;
+
+          slots.push({
+            trayLabel: loaded.label,
+            trayIdx,
+            isLoaded: true,
+            color: loaded.color,
+            type: (loaded.type || '').replace(/^Generic\s+/i, ''),
+            globalTrayId: loaded.globalTrayId,
+            fullLabel: `${loaded.label}: ${loaded.spoolName || loaded.traySubBrands || loaded.type} (${loaded.colorName})${remainingLabel}${ftsBadge}`,
+          });
+        } else {
+          slots.push({
+            trayLabel,
+            trayIdx,
+            isLoaded: false,
+            type: '-',
+            fullLabel: `${trayLabel}: Empty`,
+          });
+        }
+      }
+
+      amsList.push({
+        amsId,
+        amsName: isSnapmakerU1
+          ? (unit as { name?: string }).name || 'Extruders'
+          : isHt
+          ? `AMS-HT(${amsIdx + 1})`
+          : `AMS(${amsIdx + 1})`,
+        isHt,
+        slots,
+      });
+    });
+
+    return amsList;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [printerStatus?.ams, loadedFilaments, printerResult.inventoryByTrayId, ftsInstalled, amsSwitchInlet]);
+
+  const externalSlotsData = useMemo(() => {
+    const extFilaments = loadedFilaments.filter((f) => f.isExternal);
+    const vtTrays = printerStatus?.vt_tray ?? [];
+
+    if (hasAms) {
+      if (extFilaments.length === 0) return null;
+      return {
+        groupName: 'Ext',
+        slots: extFilaments.map((loaded, i) => {
+          const trayLabel = extFilaments.length > 1 ? `Ext ${i + 1}` : 'Ext';
+          const remainingWeight = printerResult.inventoryByTrayId?.get(loaded.globalTrayId);
+          const remainingLabel = remainingWeight != null ? ` - ${remainingWeight}g` : '';
+          return {
+            trayLabel: loaded.label || trayLabel,
+            trayIdx: i,
+            isLoaded: true,
+            color: loaded.color,
+            type: (loaded.type || '').replace(/^Generic\s+/i, ''),
+            globalTrayId: loaded.globalTrayId,
+            fullLabel: `${loaded.label || trayLabel}: ${loaded.spoolName || loaded.traySubBrands || loaded.type} (${loaded.colorName})${remainingLabel}`,
+          };
+        }),
+      };
     }
 
-    // Determine status
-    let status: 'match' | 'type_only' | 'mismatch' = 'mismatch';
-    if (loaded) {
-      const typeMatch = loaded.type?.toUpperCase() === req.type?.toUpperCase();
-      const colorMatch =
-        normalizeColorForCompare(loaded.color) === normalizeColorForCompare(req.color) ||
-        colorsAreSimilar(loaded.color, req.color);
+    if (extFilaments.length === 0 && vtTrays.length === 0) return null;
 
-      if (typeMatch && colorMatch) {
-        status = 'match';
-      } else if (typeMatch) {
-        status = 'type_only';
+    const count = Math.max(extFilaments.length, vtTrays.length, 1);
+    const slots = [];
+
+    for (let i = 0; i < count; i++) {
+      const loaded =
+        extFilaments[i] ||
+        (vtTrays[i] ? loadedFilaments.find((f) => f.trayId === vtTrays[i].id) : undefined);
+      const trayLabel = count > 1 ? `Ext ${i + 1}` : 'Ext';
+
+      if (loaded) {
+        const remainingWeight = printerResult.inventoryByTrayId?.get(loaded.globalTrayId);
+        const remainingLabel = remainingWeight != null ? ` - ${remainingWeight}g` : '';
+        slots.push({
+          trayLabel: loaded.label || trayLabel,
+          trayIdx: i,
+          isLoaded: true,
+          color: loaded.color,
+          type: (loaded.type || '').replace(/^Generic\s+/i, ''),
+          globalTrayId: loaded.globalTrayId,
+          fullLabel: `${loaded.label || trayLabel}: ${loaded.spoolName || loaded.traySubBrands || loaded.type} (${loaded.colorName})${remainingLabel}`,
+        });
+      } else {
+        slots.push({
+          trayLabel,
+          trayIdx: i,
+          isLoaded: false,
+          type: '-',
+          fullLabel: `${trayLabel}: Empty`,
+        });
       }
     }
 
-    return { req, loaded, status, isManual };
-  });
+    return {
+      groupName: 'Ext',
+      slots,
+    };
+  }, [hasAms, loadedFilaments, printerStatus?.vt_tray, printerResult.inventoryByTrayId]);
 
   return (
     <div className="mt-2 bg-bambu-dark rounded-lg p-3 space-y-2">
       <div className="flex items-center justify-between mb-2">
-        <span className="text-xs text-bambu-gray">Custom slot mapping</span>
+        <span className="text-xs text-bambu-gray">{t('printModal.clickToChangeSlot')}</span>
         <button
           type="button"
           onClick={handleRefresh}
@@ -141,58 +329,385 @@ function InlineMappingEditor({
           disabled={isRefreshing}
         >
           <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
-          <span>Re-read</span>
+          <span>{t('printModal.reRead')}</span>
         </button>
       </div>
 
-      {slotAssignments.map(({ req, loaded, status, isManual }, idx) => (
-        <div
-          key={idx}
-          className="grid items-center gap-2 text-xs"
-          style={{ gridTemplateColumns: '16px minmax(70px, 1fr) auto 2fr 16px' }}
-        >
-          <span title={`Required: ${req.type} - ${getColorName(req.color)}`}>
-            <Circle className="w-3 h-3" fill={req.color} stroke={req.color} />
-          </span>
-          <span className="text-white truncate">
-            {req.type} <span className="text-bambu-gray">({req.used_grams}g)</span>
-          </span>
-          <span className="text-bambu-gray">→</span>
-          <select
-            value={loaded?.globalTrayId ?? ''}
-            onChange={(e) => handleSlotChange(req.slot_id || 0, e.target.value)}
-            className={`flex-1 px-2 py-1 rounded border text-xs bg-bambu-dark-secondary focus:outline-none focus:ring-1 focus:ring-bambu-green ${
-              status === 'match'
-                ? 'border-bambu-green/50 text-bambu-green'
-                : status === 'type_only'
-                ? 'border-yellow-400/50 text-yellow-400'
-                : 'border-orange-400/50 text-orange-400'
-            } ${isManual ? 'ring-1 ring-blue-400/50' : ''}`}
-            title={isManual ? 'Manually selected' : 'Auto-matched'}
-          >
-            <option value="" className="bg-bambu-dark text-bambu-gray">
-              -- Select slot --
-            </option>
-            {filterFilamentsByNozzle(printerResult.loadedFilaments, req.nozzle_id)
-              .map((f) => (
-              <option key={f.globalTrayId} value={f.globalTrayId} className="bg-bambu-dark text-white">
-                {f.label}: {f.traySubBrands || f.type} ({f.colorName})
-              </option>
-            ))}
-          </select>
-          {status === 'match' ? (
-            <Check className="w-3 h-3 text-bambu-green" />
-          ) : status === 'type_only' ? (
-            <span title="Same type, different color">
-              <AlertTriangle className="w-3 h-3 text-yellow-400" />
-            </span>
-          ) : (
-            <span title="Filament type not loaded">
-              <AlertTriangle className="w-3 h-3 text-orange-400" />
-            </span>
-          )}
+      {sameInletWarning && (
+        <div className="flex items-start gap-1.5 rounded border border-yellow-500/40 bg-yellow-500/10 px-2 py-1.5 text-xs text-yellow-700 dark:text-yellow-400">
+          <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0" />
+          <span>{t('printModal.ftsSameInletHint', { inlet: sameInletWarning })}</span>
         </div>
-      ))}
+      )}
+
+      {/* Bambu Studio Visual Filament Spool Cards */}
+      <div
+        ref={cardsContainerRef}
+        className="flex flex-wrap gap-2 sm:gap-2.5 p-2.5 bg-bambu-dark-secondary/40 rounded-lg border border-bambu-dark-tertiary/60 relative"
+      >
+        {filamentComparison.map((item, idx) => {
+          const slotId = item.slot_id ?? 0;
+          const { resolvedName, colorLabel } = filamentLabels[idx] ?? {
+            resolvedName: item.type,
+            colorLabel: getColorName(item.color),
+          };
+          const [requiredColorLabel, loadedColorLabel] = disambiguateColorNames(
+            { name: colorLabel, hex: item.color },
+            { name: item.loaded?.colorName, hex: item.loaded?.color },
+          );
+          const isSelected = selectedCardIndex === idx;
+          const isDropdownOpen = openDropdownIdx === idx;
+          const loadedLabel = item.loaded?.label ?? '--';
+          const displayType = (item.type || resolvedName || '').replace(/^Generic\s+/i, '');
+          const eligibleFilaments = filterFilamentsByNozzle(loadedFilaments, item.nozzle_id);
+          const eligibleTrayIds = new Set(eligibleFilaments.map((f) => f.globalTrayId));
+
+          return (
+            <div
+              key={idx}
+              className={`relative flex flex-col rounded-lg overflow-visible text-left transition-all duration-150 w-24 shrink-0 border ${
+                isDropdownOpen ? 'z-30' : ''
+              } ${
+                isSelected || isDropdownOpen
+                  ? 'border-2 border-bambu-green ring-1 ring-bambu-green/40 shadow-md shadow-bambu-green/20'
+                  : item.status === 'type_only'
+                  ? 'border border-yellow-500/70 hover:border-yellow-400'
+                  : item.status === 'mismatch'
+                  ? 'border border-orange-500/70 hover:border-orange-400'
+                  : 'border border-bambu-gray/40 hover:border-bambu-gray'
+              }`}
+            >
+              {/* Status mismatch alert badge */}
+              {item.status === 'type_only' ? (
+                <span
+                  title={
+                    requiredColorLabel && loadedColorLabel
+                      ? t('printModal.sameTypeDifferentColorDetail', {
+                          required: requiredColorLabel,
+                          loaded: loadedColorLabel,
+                        })
+                      : t('printModal.sameTypeDifferentColor')
+                  }
+                  className="absolute -top-1.5 -right-1.5 z-20 bg-yellow-500 text-black rounded-full p-0.5 shadow"
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                </span>
+              ) : item.status === 'mismatch' ? (
+                <span
+                  title={t('printModal.filamentTypeNotLoaded')}
+                  className="absolute -top-1.5 -right-1.5 z-20 bg-orange-500 text-white rounded-full p-0.5 shadow"
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                </span>
+              ) : null}
+
+              {/* Top Header: Sliced Filament Color & Material Type */}
+              <div
+                onClick={() => {
+                  setSelectedCardIndex(idx);
+                  setOpenDropdownIdx(isDropdownOpen ? null : idx);
+                }}
+                className="h-7 px-1.5 flex items-center justify-between gap-1 font-bold text-xs uppercase tracking-wider w-full rounded-t-[6px] cursor-pointer select-none"
+                style={{
+                  backgroundColor: item.color,
+                  color: isLightColor(item.color) ? '#111827' : '#ffffff',
+                }}
+                title={t('printModal.requiredTooltip', { name: resolvedName, color: requiredColorLabel })}
+              >
+                {isDualNozzle && item.nozzle_id != null ? (
+                  <span
+                    className="inline-flex items-center justify-center w-3.5 h-3.5 rounded text-[8px] font-bold leading-none bg-black/30 text-white shrink-0"
+                    title={
+                      item.nozzle_id === 1
+                        ? t('printModal.leftNozzleTooltip')
+                        : t('printModal.rightNozzleTooltip')
+                    }
+                  >
+                    {item.nozzle_id === 1 ? t('printModal.leftNozzle') : t('printModal.rightNozzle')}
+                  </span>
+                ) : null}
+
+                <span className="shrink-0 px-1 py-0.5 rounded text-[9px] font-black bg-black/30 text-white/90 leading-none">
+                  T{item.slot_id}
+                </span>
+
+                <span className="truncate min-w-0 flex-1 text-center" title={resolvedName}>
+                  {displayType}
+                </span>
+              </div>
+
+              {/* Bottom: Loaded Physical Spool Graphic & Slot Selector Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCardIndex(idx);
+                  setOpenDropdownIdx(isDropdownOpen ? null : idx);
+                }}
+                className="bg-[#222429] hover:bg-[#2a2d33] px-1.5 py-1 flex items-center justify-between gap-1 w-full h-9 rounded-b-[6px] transition-colors cursor-pointer focus:outline-none"
+                title={`${resolvedName} (${item.used_grams}g) → ${
+                  item.loaded
+                    ? `${item.loaded.label}: ${item.loaded.spoolName || item.loaded.traySubBrands || item.loaded.type}`
+                    : t('printModal.selectSlot')
+                }`}
+              >
+                <SpoolGraphic
+                  color={item.loaded?.color}
+                  isEmpty={!item.loaded}
+                  className="w-7 h-5 shrink-0"
+                />
+                <div className="flex items-center gap-0.5 text-xs sm:text-sm font-bold text-white min-w-0">
+                  <span className="truncate">{loadedLabel}</span>
+                  <ChevronDown
+                    className={`w-3 h-3 text-bambu-gray shrink-0 transition-transform ${
+                      isDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </div>
+              </button>
+
+              {/* Accessible select for forms & screen readers */}
+              <select
+                value={item.loaded?.globalTrayId ?? ''}
+                onChange={(e) => handleSlotChange(slotId, e.target.value)}
+                onClick={() => setOpenDropdownIdx(isDropdownOpen ? null : idx)}
+                aria-label={`Slot mapping for ${resolvedName}`}
+                className="sr-only"
+                tabIndex={-1}
+              >
+                <option value="">-- {t('printModal.selectSlot')} --</option>
+                {eligibleFilaments.map((f) => {
+                  const remainingWeight = printerResult.inventoryByTrayId?.get(f.globalTrayId);
+                  const remainingLabel =
+                    remainingWeight != null
+                      ? t('printModal.slotRemainingShort', {
+                          grams: remainingWeight,
+                          defaultValue: ` - ${remainingWeight}g left`,
+                        })
+                      : '';
+                  const ftsInlet = ftsInletForAms(f.amsId);
+                  const ftsBadge = ftsInlet == null ? '' : ` [${FTS_INLET_SIDE[ftsInlet]}]`;
+                  return (
+                    <option key={f.globalTrayId} value={f.globalTrayId}>
+                      {f.label}: {f.spoolName || f.traySubBrands || f.type} ({f.colorName})
+                      {remainingLabel}
+                      {ftsBadge}
+                    </option>
+                  );
+                })}
+              </select>
+
+              {/* Bambu Studio Slot Selection Popup */}
+              {isDropdownOpen && (
+                <div
+                  role="listbox"
+                  className={`absolute top-full ${
+                    idx > 1 ? 'right-0' : 'left-0'
+                  } mt-1.5 z-50 w-72 sm:w-80 bg-[#1e2024] border border-[#333740] rounded-lg shadow-2xl p-2.5 text-white space-y-2`}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Popup Header */}
+                  <div className="flex items-center justify-between border-b border-[#2d3036] pb-1.5 text-xs font-bold text-white/90">
+                    <span>{t('printModal.selectSlot')}</span>
+                    <span
+                      className="text-[10px] text-bambu-gray font-normal truncate max-w-[150px]"
+                      title={resolvedName}
+                    >
+                      {resolvedName} ({item.used_grams}g)
+                    </span>
+                  </div>
+
+                  {/* AMS Unit Groups */}
+                  {amsUnitsData.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-bold text-bambu-gray uppercase tracking-wider">
+                        {t('printModal.ams', 'AMS')}
+                      </div>
+
+                      {amsUnitsData.map((unit) => (
+                        <div
+                          key={unit.amsId}
+                          className="bg-[#141619] rounded-md border border-[#2a2d33] overflow-hidden shadow-inner"
+                        >
+                          <div className="grid grid-cols-4 gap-1.5 p-1.5">
+                            {unit.slots.map((slot) => {
+                              const isCurrent =
+                                slot.isLoaded && item.loaded?.globalTrayId === slot.globalTrayId;
+                              const isEligible =
+                                slot.isLoaded &&
+                                slot.globalTrayId != null &&
+                                eligibleTrayIds.has(slot.globalTrayId);
+                              const isLight = slot.color ? isLightColor(slot.color) : false;
+
+                              if (slot.isLoaded && isEligible) {
+                                return (
+                                  <button
+                                    key={slot.trayLabel}
+                                    type="button"
+                                    onClick={() => {
+                                      handleSlotChange(slotId, String(slot.globalTrayId));
+                                      setOpenDropdownIdx(null);
+                                    }}
+                                    title={slot.fullLabel}
+                                    className={`relative flex flex-col items-center justify-center h-14 sm:h-16 rounded transition-all cursor-pointer select-none font-bold ${
+                                      isCurrent
+                                        ? 'ring-2 ring-white ring-offset-1 ring-offset-[#141619] shadow-lg scale-[1.02]'
+                                        : 'hover:brightness-110 active:scale-95'
+                                    }`}
+                                    style={{
+                                      backgroundColor: slot.color,
+                                      color: isLight ? '#111827' : '#ffffff',
+                                    }}
+                                  >
+                                    <div className="w-full h-1 absolute top-0 left-0 rounded-t opacity-40 bg-white" />
+                                    {isCurrent && (
+                                      <span className="absolute top-0.5 right-0.5 leading-none drop-shadow">
+                                        <Check className="w-3.5 h-3.5" strokeWidth={3} />
+                                      </span>
+                                    )}
+                                    <span className="text-xs sm:text-sm font-extrabold leading-tight">
+                                      {slot.trayLabel}
+                                    </span>
+                                    <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide leading-tight opacity-90 truncate max-w-[90%]">
+                                      {slot.type}
+                                    </span>
+                                    <span className="sr-only">{slot.fullLabel}</span>
+                                  </button>
+                                );
+                              }
+
+                              // Empty / Unloaded or Incompatible Nozzle Slot
+                              return (
+                                <div
+                                  key={slot.trayLabel}
+                                  title={slot.fullLabel}
+                                  className="relative flex flex-col items-center justify-center h-14 sm:h-16 rounded bg-[#222429] text-[#6b7280] font-bold select-none cursor-not-allowed opacity-50"
+                                >
+                                  <span className="text-xs sm:text-sm font-extrabold leading-tight">
+                                    {slot.trayLabel}
+                                  </span>
+                                  <span className="text-[10px] sm:text-[11px] font-bold leading-tight truncate max-w-[90%]">
+                                    {slot.isLoaded ? slot.type : '-'}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="bg-[#2d3036] text-[#9ca3af] text-[10px] sm:text-[11px] font-bold text-center py-0.5 tracking-wider uppercase">
+                            {unit.amsName}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* External Spool Group */}
+                  {externalSlotsData && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[10px] font-bold text-bambu-gray uppercase tracking-wider">
+                        {externalSlotsData.groupName}
+                      </div>
+                      <div className="bg-[#141619] rounded-md border border-[#2a2d33] overflow-hidden shadow-inner">
+                        <div className="grid grid-cols-4 gap-1.5 p-1.5">
+                          {externalSlotsData.slots.map((slot) => {
+                            const isCurrent =
+                              slot.isLoaded && item.loaded?.globalTrayId === slot.globalTrayId;
+                            const isEligible =
+                              slot.isLoaded &&
+                              slot.globalTrayId != null &&
+                              eligibleTrayIds.has(slot.globalTrayId);
+                            const isLight = slot.color ? isLightColor(slot.color) : false;
+
+                            if (slot.isLoaded && isEligible) {
+                              return (
+                                <button
+                                  key={slot.trayLabel}
+                                  type="button"
+                                  onClick={() => {
+                                    handleSlotChange(slotId, String(slot.globalTrayId));
+                                    setOpenDropdownIdx(null);
+                                  }}
+                                  title={slot.fullLabel}
+                                  className={`relative flex flex-col items-center justify-center h-14 sm:h-16 rounded transition-all cursor-pointer select-none font-bold ${
+                                    isCurrent
+                                      ? 'ring-2 ring-white ring-offset-1 ring-offset-[#141619] shadow-lg scale-[1.02]'
+                                      : 'hover:brightness-110 active:scale-95'
+                                  }`}
+                                  style={{
+                                    backgroundColor: slot.color,
+                                    color: isLight ? '#111827' : '#ffffff',
+                                  }}
+                                >
+                                  {isCurrent && (
+                                    <span className="absolute top-0.5 right-0.5 leading-none drop-shadow">
+                                      <Check className="w-3.5 h-3.5" strokeWidth={3} />
+                                    </span>
+                                  )}
+                                  <span className="text-xs sm:text-sm font-extrabold leading-tight">
+                                    {slot.trayLabel}
+                                  </span>
+                                  <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide leading-tight opacity-90 truncate max-w-[90%]">
+                                    {slot.type}
+                                  </span>
+                                </button>
+                              );
+                            }
+
+                            return (
+                              <div
+                                key={slot.trayLabel}
+                                title={slot.fullLabel}
+                                className="relative flex flex-col items-center justify-center h-14 sm:h-16 rounded bg-[#222429] text-[#6b7280] font-bold select-none cursor-not-allowed opacity-50"
+                              >
+                                <span className="text-xs sm:text-sm font-extrabold leading-tight">
+                                  {slot.trayLabel}
+                                </span>
+                                <span className="text-[10px] sm:text-[11px] font-bold leading-tight truncate max-w-[90%]">
+                                  {slot.isLoaded ? slot.type : '-'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="bg-[#2d3036] text-[#9ca3af] text-[10px] sm:text-[11px] font-bold text-center py-0.5 tracking-wider uppercase">
+                          {externalSlotsData.groupName}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Clear / Unselect Slot Button */}
+                  <div className="pt-1.5 border-t border-[#2d3036] flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSlotChange(slotId, '');
+                        setOpenDropdownIdx(null);
+                      }}
+                      className="text-[11px] text-bambu-gray hover:text-white px-2 py-0.5 rounded hover:bg-[#2a2d33] transition-colors"
+                    >
+                      -- {t('printModal.selectSlot')} --
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {hasUnassignedSlots ? (
+        <p className="text-xs text-red-500 dark:text-red-400 mt-2">
+          {t(
+            'printModal.unassignedMultiColorSlotsWarning',
+            'All required colors must be assigned to a slot before printing.',
+          )}
+        </p>
+      ) : hasTypeMismatch ? (
+        <p className="text-xs text-orange-700 dark:text-orange-400 mt-2">
+          {t('printModal.requiredTypeNotInPrinter')}
+        </p>
+      ) : null}
     </div>
   );
 }

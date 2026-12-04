@@ -1681,8 +1681,13 @@ class TestSkipObjectsAPI:
     @pytest.mark.integration
     async def test_skip_objects_requires_pro(self, async_client: AsyncClient, printer_factory):
         """Verify 403 Forbidden when Pro license is not active."""
+        from fastapi import HTTPException
+
         printer = await printer_factory(name="Printing Printer")
-        with patch("backend.app.api.routes.printers._is_pro_feature_active", return_value=False):
+        with patch(
+            "backend.app.services.skip_objects_guard.require_pro_skip_objects_access",
+            side_effect=HTTPException(status_code=403, detail="Skip Objects is a BeE PRO feature."),
+        ):
             response = await async_client.post(f"/api/v1/printers/{printer.id}/print/skip-objects", json=[100])
             assert response.status_code == 403
             assert "pro feature" in response.json()["detail"].lower()
@@ -1691,8 +1696,9 @@ class TestSkipObjectsAPI:
     @pytest.mark.integration
     async def test_skip_objects_not_found(self, async_client: AsyncClient):
         """Verify 404 for non-existent printer."""
-        response = await async_client.post("/api/v1/printers/99999/print/skip-objects", json=[100])
-        assert response.status_code == 404
+        with patch("backend.app.services.skip_objects_guard.require_pro_skip_objects_access", return_value=None):
+            response = await async_client.post("/api/v1/printers/99999/print/skip-objects", json=[100])
+            assert response.status_code == 404
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -1700,7 +1706,10 @@ class TestSkipObjectsAPI:
         """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
-        with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
+        with (
+            patch("backend.app.services.skip_objects_guard.require_pro_skip_objects_access", return_value=None),
+            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
+        ):
             mock_pm.get_client.return_value = None
 
             response = await async_client.post(f"/api/v1/printers/{printer.id}/print/skip-objects", json=[100])
@@ -1718,7 +1727,10 @@ class TestSkipObjectsAPI:
         mock_client.state.printable_objects = {100: "Part A"}
         mock_client.state.skipped_objects = []
 
-        with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
+        with (
+            patch("backend.app.services.skip_objects_guard.require_pro_skip_objects_access", return_value=None),
+            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
+        ):
             mock_pm.get_client.return_value = mock_client
 
             response = await async_client.post(f"/api/v1/printers/{printer.id}/print/skip-objects", json=[])
@@ -1736,7 +1748,10 @@ class TestSkipObjectsAPI:
         mock_client.state.printable_objects = {100: "Part A"}
         mock_client.state.skipped_objects = []
 
-        with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
+        with (
+            patch("backend.app.services.skip_objects_guard.require_pro_skip_objects_access", return_value=None),
+            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
+        ):
             mock_pm.get_client.return_value = mock_client
 
             response = await async_client.post(f"/api/v1/printers/{printer.id}/print/skip-objects", json=[999])
@@ -1755,7 +1770,10 @@ class TestSkipObjectsAPI:
         mock_client.state.skipped_objects = []
         mock_client.skip_objects.return_value = True
 
-        with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
+        with (
+            patch("backend.app.services.skip_objects_guard.require_pro_skip_objects_access", return_value=None),
+            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
+        ):
             mock_pm.get_client.return_value = mock_client
 
             response = await async_client.post(f"/api/v1/printers/{printer.id}/print/skip-objects", json=[100])
@@ -1777,7 +1795,10 @@ class TestSkipObjectsAPI:
         mock_client.state.skipped_objects = []
         mock_client.skip_objects.return_value = True
 
-        with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
+        with (
+            patch("backend.app.services.skip_objects_guard.require_pro_skip_objects_access", return_value=None),
+            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
+        ):
             mock_pm.get_client.return_value = mock_client
 
             response = await async_client.post(f"/api/v1/printers/{printer.id}/print/skip-objects", json=[100, 200])

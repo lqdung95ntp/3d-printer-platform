@@ -1927,8 +1927,6 @@ class MoonrakerPrinterClient:
         if not object_ids:
             return True
 
-        from backend.app.utils.gcode_stripper import _matches_klipper_skipped
-
         can_attempt = bool(self.state.printable_objects) or self.state.state in ("RUNNING", "PRINTING")
         if not can_attempt:
             for obj in object_ids:
@@ -1964,10 +1962,7 @@ class MoonrakerPrinterClient:
                 for v in self.state.printable_objects.values():
                     k_name = v.get("name") if isinstance(v, dict) else str(v)
                     raw_k_name = v.get("raw_name") if isinstance(v, dict) else k_name
-                    if str(obj) in (k_name, raw_k_name):
-                        name = raw_k_name
-                        break
-                    if _matches_klipper_skipped(raw_k_name, {str(obj)}, {str(obj)}):
+                    if str(obj) in (k_name, raw_k_name) or str(obj).lower() in (k_name.lower(), raw_k_name.lower()):
                         name = raw_k_name
                         break
 

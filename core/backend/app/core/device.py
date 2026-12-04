@@ -148,12 +148,43 @@ def generate_hardware_fingerprint() -> str:
     return f"BEE-DEV-{hex_digest[:12]}"
 
 
+def _get_env_device_id() -> Optional[str]:
+    """Read an explicit BEE_DEVICE_ID override from environment if valid."""
+    env_id = os.environ.get("BEE_DEVICE_ID", "").strip().upper()
+    if env_id and re.match(r"^BEE-DEV-[A-F0-9]{12}$", env_id):
+        return env_id
+    return None
+
+
+def _persist_device_id(device_id: str, candidates: list[Path]) -> bool:
+    """Persist device_id to writable candidate paths."""
+    saved = False
+    for path in candidates:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(device_id, encoding="utf-8")
+            saved = True
+        except Exception:
+            continue
+    return saved
+
+
 def get_device_id() -> str:
     """
     Get or create the unique, persistent Device ID for this machine / container.
     Guaranteed to remain stable across reboots and container restarts.
     """
     global _CACHED_DEVICE_ID
+
+    # 0. Explicit host-provided BEE_DEVICE_ID env var (shared between Core & Pro containers)
+    env_device_id = _get_env_device_id()
+    if env_device_id:
+        if _CACHED_DEVICE_ID != env_device_id:
+            _persist_device_id(env_device_id, _get_device_id_file_candidates())
+            _CACHED_DEVICE_ID = env_device_id
+            logger.info("Initialized BeE Platform Device ID from BEE_DEVICE_ID env: %s", env_device_id)
+        return _CACHED_DEVICE_ID
+
     if _CACHED_DEVICE_ID:
         return _CACHED_DEVICE_ID
 
@@ -174,16 +205,7 @@ def get_device_id() -> str:
     device_id = generate_hardware_fingerprint()
 
     # 3. Persist to candidate files
-    saved = False
-    for path in candidates:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(device_id, encoding="utf-8")
-            saved = True
-        except Exception:
-            continue
-
-    if not saved:
+    if not _persist_device_id(device_id, candidates):
         logger.warning("Could not persist device ID to disk. Using in-memory ID: %s", device_id)
 
     _CACHED_DEVICE_ID = device_id

@@ -6,6 +6,7 @@ import {
 	activateTrialLicense,
 	type ProStatusResponse,
 } from "../api/beePro";
+import { api } from "../api/client";
 import { useToast } from "./ToastContext";
 
 interface ProLicenseContextType {
@@ -42,6 +43,12 @@ export function ProLicenseProvider({ children }: { children: ReactNode }) {
 		staleTime: 60 * 1000,
 	});
 
+	const { data: fleetPrinters } = useQuery({
+		queryKey: ["printers"],
+		queryFn: api.getPrinters,
+		staleTime: 30 * 1000,
+	});
+
 	const activateMutation = useMutation({
 		mutationFn: activateLicenseKey,
 		onSuccess: (data) => {
@@ -73,17 +80,29 @@ export function ProLicenseProvider({ children }: { children: ReactNode }) {
 	});
 
 	const license = proStatus?.license;
-	const plan = license?.plan?.toLowerCase() || "solo";
-	const isActive = license?.is_active ?? true;
+	const sidecarOffline =
+		!proStatus ||
+		!proStatus.sidecar_version ||
+		proStatus.sidecar_version.toLowerCase() === "offline";
+	const plan = license?.plan?.toLowerCase() || "community";
+	const isActive = license?.is_active ?? false;
+	const maxPrinters = license?.max_printers ?? 0;
+	const printerCount = Array.isArray(fleetPrinters) ? fleetPrinters.length : 0;
+	const exceedsFleetQuota = maxPrinters > 0 && printerCount > maxPrinters;
 
-	const isPro = isActive && plan !== "expired";
+	const isPro =
+		!sidecarOffline &&
+		isActive &&
+		plan !== "expired" &&
+		plan !== "community" &&
+		!exceedsFleetQuota;
 	const isTrial = plan.includes("trial");
-	const maxPrinters = license?.max_printers ?? 1;
 	const expiresAt = license?.expires_at ?? 0;
 
 	// Human readable plan name in English
-	let planName = "Solo (1 printer - Free Lifetime)";
-	if (plan === "hobby") planName = "Hobby (2–5 printers)";
+	let planName = "Community (Core)";
+	if (plan === "solo") planName = "Solo (1 printer - Free Lifetime)";
+	else if (plan === "hobby") planName = "Hobby (2–5 printers)";
 	else if (plan === "farm_lite") planName = "Farm Lite (6–10 printers)";
 	else if (plan === "farm" || plan === "farm_pro" || plan === "farm_max")
 		planName = "Farm Pro (11–30 printers)";

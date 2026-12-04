@@ -836,27 +836,32 @@ class BackgroundDispatchService:
             stripped_path = None
             skipped_objs = job.options.get("skipped_objects")
             if skipped_objs:
-                try:
-                    from backend.app.utils.gcode_stripper import strip_skipped_objects_from_file
+                from backend.app.services.skip_objects_guard import (
+                    count_fleet_printers,
+                    strip_skipped_objects_via_pro,
+                )
 
-                    resolved_plate = self._resolve_plate_id(file_path, job.options.get("plate_id"))
-                    printable_objs = job.options.get("printable_objects")
-                    stripped_path = strip_skipped_objects_from_file(
-                        file_path=file_path,
-                        skipped_objects=skipped_objs,
-                        printable_objects=printable_objs,
-                        plate_id=resolved_plate,
+                resolved_plate = self._resolve_plate_id(file_path, job.options.get("plate_id"))
+                printable_objs = job.options.get("printable_objects")
+                total_printers = await count_fleet_printers(db)
+                skip_authorized, stripped_path, skip_err = await strip_skipped_objects_via_pro(
+                    file_path=file_path,
+                    skipped_objects=skipped_objs,
+                    printable_objects=printable_objs,
+                    plate_id=resolved_plate,
+                    printer_id=job.printer_id,
+                    total_printers=total_printers,
+                )
+                if not skip_authorized:
+                    raise RuntimeError(skip_err or "Skip Objects requires an active BeE PRO license.")
+                if stripped_path:
+                    file_path = stripped_path
+                    logger.info(
+                        "Dispatch job %s: Pre-stripped %d skipped objects via Bee Pro Sidecar (%s)",
+                        job.id,
+                        len(skipped_objs),
+                        file_path.name,
                     )
-                    if stripped_path:
-                        file_path = stripped_path
-                        logger.info(
-                            "Dispatch job %s: Pre-stripped %d skipped objects from %s",
-                            job.id,
-                            len(skipped_objs),
-                            file_path.name,
-                        )
-                except Exception as e:
-                    logger.warning("Dispatch job %s: Failed to pre-strip skipped objects: %s", job.id, e)
 
             remote_filename = self._remote_filename_for_provider(archive.filename, printer_provider)
             remote_path = f"/{remote_filename}"
@@ -1089,27 +1094,33 @@ class BackgroundDispatchService:
             stripped_path = None
             skipped_objs = job.options.get("skipped_objects")
             if skipped_objs:
-                try:
-                    from backend.app.utils.gcode_stripper import strip_skipped_objects_from_file
+                from backend.app.services.skip_objects_guard import (
+                    count_fleet_printers,
+                    strip_skipped_objects_via_pro,
+                )
 
-                    resolved_plate = self._resolve_plate_id(file_path, job.options.get("plate_id"))
-                    printable_objs = job.options.get("printable_objects")
-                    stripped_path = strip_skipped_objects_from_file(
-                        file_path=file_path,
-                        skipped_objects=skipped_objs,
-                        printable_objects=printable_objs,
-                        plate_id=resolved_plate,
+                resolved_plate = self._resolve_plate_id(file_path, job.options.get("plate_id"))
+                printable_objs = job.options.get("printable_objects")
+                total_printers = await count_fleet_printers(db)
+                skip_authorized, stripped_path, skip_err = await strip_skipped_objects_via_pro(
+                    file_path=file_path,
+                    skipped_objects=skipped_objs,
+                    printable_objects=printable_objs,
+                    plate_id=resolved_plate,
+                    printer_id=job.printer_id,
+                    total_printers=total_printers,
+                )
+                if not skip_authorized:
+                    await db.rollback()
+                    raise RuntimeError(skip_err or "Skip Objects requires an active BeE PRO license.")
+                if stripped_path:
+                    file_path = stripped_path
+                    logger.info(
+                        "Dispatch job %s: Pre-stripped %d skipped objects via Bee Pro Sidecar (%s)",
+                        job.id,
+                        len(skipped_objs),
+                        file_path.name,
                     )
-                    if stripped_path:
-                        file_path = stripped_path
-                        logger.info(
-                            "Dispatch job %s: Pre-stripped %d skipped objects from %s",
-                            job.id,
-                            len(skipped_objs),
-                            file_path.name,
-                        )
-                except Exception as e:
-                    logger.warning("Dispatch job %s: Failed to pre-strip skipped objects: %s", job.id, e)
 
             remote_filename = self._remote_filename_for_provider(lib_file.filename, printer_provider)
             remote_path = f"/{remote_filename}"

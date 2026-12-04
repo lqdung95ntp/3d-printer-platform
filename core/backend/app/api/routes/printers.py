@@ -300,72 +300,6 @@ async def _get_license_max_printers() -> int:
     return 1
 
 
-_cached_pro_features: set[str] = set()
-_cached_pro_active: bool = False
-_cached_pro_time: float = 0.0
-
-
-async def _is_pro_feature_active(feature: str) -> bool:
-    """Return whether a Pro feature is active under the current license."""
-    global _cached_pro_features, _cached_pro_active, _cached_pro_time
-    import time
-    now = time.monotonic()
-    if now - _cached_pro_time < 30.0:
-        return _cached_pro_active and (feature in _cached_pro_features)
-
-    # 1. Fast offline verification directly from license key file in Core
-    try:
-        from backend.app.api.routes.bee_pro import _find_license_key, _verify_rsa_token, parse_bee_license_key
-        token = _find_license_key()
-        if token:
-            payload = None
-            if "." in token:
-                ok, p, _ = _verify_rsa_token(token)
-                if ok and p:
-                    payload = p
-            else:
-                ok, p, _ = parse_bee_license_key(token)
-                if ok and p:
-                    payload = p
-
-            if payload:
-                plan = str(payload.get("plan", "")).lower()
-                feats = payload.get("features", ["swap_pei", "smart_power", "skip_objects", "xiaozhi_voice"])
-                if plan not in ("community", "expired"):
-                    _cached_pro_active = True
-                    _cached_pro_features = set(feats)
-                    _cached_pro_features.add("skip_objects")
-                    _cached_pro_time = now
-                    return feature in _cached_pro_features
-    except Exception:
-        pass
-
-    # 2. Query Bee Pro Sidecar
-    bee_pro_url = os.environ.get("BEE_PRO_URL", "http://localhost:8001").rstrip("/")
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            res = await client.get(f"{bee_pro_url}/pro/api/v1/status")
-            if res.status_code == 200:
-                data = res.json()
-                lic = data.get("license", {})
-                if lic.get("is_active", False):
-                    plan = str(lic.get("plan", "")).lower()
-                    feats = lic.get("features", [])
-                    if plan not in ("community", "expired"):
-                        _cached_pro_active = True
-                        _cached_pro_features = set(feats)
-                        _cached_pro_features.add("skip_objects")
-                        _cached_pro_time = now
-                        return feature in _cached_pro_features
-    except Exception:
-        pass
-
-    _cached_pro_active = False
-    _cached_pro_features = set()
-    _cached_pro_time = now
-    return False
-
-
 async def verify_printer_quota_permission(printer_id: int, db: AsyncSession) -> None:
     """Core fleet operations are completely free and unlimited (Bambuddy inherited)."""
     return
@@ -4570,11 +4504,14 @@ async def skip_objects(
     Args:
         object_ids: List of object identify_id values to skip
     """
-    if not await _is_pro_feature_active("skip_objects"):
-        raise HTTPException(
-            403,
-            "Skip Objects is a Bee Pro feature. Please activate a Bee Pro license or start a 7-day free trial.",
-        )
+    from backend.app.services.skip_objects_guard import require_pro_skip_objects_access
+
+    await require_pro_skip_objects_access(
+        db=db,
+        printer_id=printer_id,
+        object_ids=object_ids,
+        mode="mid_print",
+    )
 
     result = await db.execute(select(Printer).where(Printer.id == printer_id))
     printer = result.scalar_one_or_none()

@@ -248,6 +248,46 @@ if ! grep -q '^WATCHTOWER_TOKEN=' "${WORKDIR}/.env"; then
     echo "WATCHTOWER_TOKEN=${WT_TOKEN}" >> "${WORKDIR}/.env"
 fi
 
+# Ensure a deterministic host-hardware BEE_DEVICE_ID is shared by both Core & Pro containers
+if ! grep -q '^BEE_DEVICE_ID=' "${WORKDIR}/.env"; then
+    RAW_HW_SEED=""
+    if [ -r /proc/cpuinfo ]; then
+        PI_SERIAL=$(awk -F': ' '/^Serial[[:space:]]*:/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+        if [ -n "$PI_SERIAL" ] && [ "$PI_SERIAL" != "0000000000000000" ]; then
+            RAW_HW_SEED="pi:${PI_SERIAL}"
+        fi
+    fi
+    if [ -z "$RAW_HW_SEED" ]; then
+        for mid_path in /etc/machine-id /var/lib/dbus/machine-id; do
+            if [ -r "$mid_path" ]; then
+                HOST_MID=$(tr -d '[:space:]' < "$mid_path" 2>/dev/null || true)
+                if [ -n "$HOST_MID" ]; then
+                    RAW_HW_SEED="mid:${HOST_MID}"
+                    break
+                fi
+            fi
+        done
+    fi
+    if [ -z "$RAW_HW_SEED" ] && [ "$OS" = "Darwin" ]; then
+        MAC_UUID=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/ {print $4; exit}' || true)
+        if [ -n "$MAC_UUID" ]; then
+            RAW_HW_SEED="mac:${MAC_UUID}"
+        fi
+    fi
+    if [ -n "$RAW_HW_SEED" ]; then
+        if command -v shasum >/dev/null 2>&1; then
+            HW_HASH=$(printf '%s' "$RAW_HW_SEED" | shasum -a 256 | awk '{print toupper(substr($1, 1, 12))}')
+        elif command -v sha256sum >/dev/null 2>&1; then
+            HW_HASH=$(printf '%s' "$RAW_HW_SEED" | sha256sum | awk '{print toupper(substr($1, 1, 12))}')
+        else
+            HW_HASH=""
+        fi
+        if [ -n "$HW_HASH" ]; then
+            echo "BEE_DEVICE_ID=BEE-DEV-${HW_HASH}" >> "${WORKDIR}/.env"
+        fi
+    fi
+fi
+
 # Read port from .env
 BEE_PORT=$(grep -E '^BEE_PORT=' "${WORKDIR}/.env" | cut -d '=' -f2 | tr -d ' ' || echo "8000")
 if [ -z "$BEE_PORT" ]; then
