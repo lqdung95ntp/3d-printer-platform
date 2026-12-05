@@ -537,6 +537,10 @@ export default {
       failedToStart: 'Échec du démarrage de la découverte',
     },
     // AMS Drying
+    // H3C AMS 3H
+    ams3h: {
+      dryZone: 'Séchoir : emplacements {{slots}}',
+    },
     drying: {
       start: 'Démarrer le séchage',
       stop: 'Arrêter le séchage',
@@ -745,6 +749,8 @@ export default {
       failedScanTimelapse: 'Échec scan timelapse',
       failedAttachTimelapse: 'Échec attache timelapse',
       timelapseRemoved: 'Timelapse supprimé',
+      printerFileFetched: 'G-code récupéré depuis l\'imprimante',
+      printerFileFetchFailed: 'Impossible de récupérer le G-code depuis l\'imprimante',
       failedRemoveTimelapse: 'Échec de la suppression du timelapse',
       timelapseUploaded: 'Timelapse importé : {{filename}}',
       failedUploadTimelapse: 'Échec de l\'importation du timelapse',
@@ -856,6 +862,7 @@ export default {
       slicedFor: 'Découpé pour {{model}}',
       uploadedBy: 'Téléversé par',
       noPermissionReprint: 'Pas d\'autorisation de réimpression',
+      fetchFromPrinter: 'Le G-code est d\'abord récupéré depuis l\'imprimante',
       noFileForReprint: 'Aucun fichier 3MF disponible — le fichier n\'a pas pu être téléchargé depuis l\'imprimante lors de l\'enregistrement',
       noPermissionEdit: 'Pas d\'autorisation de modification',
       noPermissionDelete: 'Pas d\'autorisation de suppression',
@@ -2176,6 +2183,8 @@ export default {
     progressInTitleDescription: 'Afficher le pourcentage de l\'impression active et un anneau de progression dans l\'onglet du navigateur.',
     autoArchivePrints: 'Archiver automatiquement les impressions',
     autoArchiveDescription: 'Sauvegarder automatiquement les fichiers 3MF à la fin des impressions',
+    moonrakerArchiveGcode: 'Conserver le G-code des impressions Klipper',
+    moonrakerArchiveGcodeDescription: 'Les impressions lancées depuis Fluidd, Mainsail ou un trancheur sont copiées dans l\'archive jusqu\'à cette taille pour pouvoir les réimprimer. 0 désactive cette fonction.',
     saveThumbnailsDescription: 'Extraire et sauvegarder les images d\'aperçu des fichiers 3MF',
     captureFinishPhotoDescription: 'Prendre une photo avec la caméra de l\'imprimante à la fin de l\'impression',
     finishPhotoRestorePlate: 'Remonter le plateau pour la photo finale',

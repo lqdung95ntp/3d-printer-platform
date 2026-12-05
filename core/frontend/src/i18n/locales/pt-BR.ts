@@ -537,6 +537,10 @@ export default {
       failedToStart: 'Falha ao iniciar a descoberta',
     },
     // AMS Drying
+    // H3C AMS 3H
+    ams3h: {
+      dryZone: 'Secador: slots {{slots}}',
+    },
     drying: {
       start: 'Iniciar secagem',
       stop: 'Parar secagem',
@@ -745,6 +749,8 @@ export default {
       failedScanTimelapse: 'Falha ao escanear timelapse',
       failedAttachTimelapse: 'Falha ao anexar timelapse',
       timelapseRemoved: 'Timelapse removido',
+      printerFileFetched: 'G-code obtido da impressora',
+      printerFileFetchFailed: 'Não foi possível obter o G-code da impressora',
       failedRemoveTimelapse: 'Falha ao remover timelapse',
       timelapseUploaded: 'Timelapse enviado: {{filename}}',
       failedUploadTimelapse: 'Falha ao enviar timelapse',
@@ -856,6 +862,7 @@ export default {
       slicedFor: 'Fatiado para {{model}}',
       uploadedBy: 'Enviado por',
       noPermissionReprint: 'Você não tem permissão para reimprimir',
+      fetchFromPrinter: 'O G-code é obtido primeiro da impressora',
       noFileForReprint: 'Nenhum arquivo 3MF disponível — o arquivo não pôde ser baixado da impressora quando a impressão foi registrada',
       noPermissionEdit: 'Você não tem permissão para editar arquivos',
       noPermissionDelete: 'Você não tem permissão para excluir arquivos',
@@ -2175,6 +2182,8 @@ export default {
     progressInTitleDescription: 'Mostra a porcentagem da impressão ativa e um anel de progresso na aba do navegador.',
     autoArchivePrints: 'Arquivar impressões automaticamente',
     autoArchiveDescription: 'Salvar automaticamente arquivos 3MF quando impressões forem concluídas',
+    moonrakerArchiveGcode: 'Manter o G-code das impressões Klipper',
+    moonrakerArchiveGcodeDescription: 'Impressões iniciadas pelo Fluidd, Mainsail ou por um fatiador são copiadas para o arquivo até este tamanho, para poderem ser reimpressas. 0 desativa.',
     saveThumbnailsDescription: 'Extrair e salvar imagens de pré-visualização dos arquivos 3MF',
     captureFinishPhotoDescription: 'Tirar foto da câmera da impressora quando a impressão for concluída',
     finishPhotoRestorePlate: 'Elevar a mesa para a foto final',

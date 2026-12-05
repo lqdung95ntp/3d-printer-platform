@@ -12,6 +12,13 @@ import type {
  * for AMS, AMS-HT, and external spool configurations.
  */
 import { parseUTCDate } from "./date";
+import {
+	AMS3H_UNIT_ID,
+	ams3hGlobalTrayId,
+	externalSlotIndex,
+	externalTrayId,
+	rackExternalLabel,
+} from "./trayIds";
 import { colorFamily } from "./colors";
 
 /**
@@ -94,6 +101,7 @@ export function getAmsLabel(amsId: number | string, trayCount: number): string {
 	const id = typeof amsId === "string" ? parseInt(amsId, 10) : amsId;
 	const safeId = isNaN(id) ? 0 : id;
 	if (safeId === 255) return "Ext";
+	if (safeId === AMS3H_UNIT_ID) return "AMS 3H";
 	// A2L "AMS Lite": the backend normalises its physical unit id 16 to 6 at
 	// ingest (see a2l-am-unit-16). No regular AMS uses id 6, so this is a safe,
 	// self-scoping label for the Lite's 4-slot unit.
@@ -426,7 +434,10 @@ export function formatSlotLabel(
 	isHt: boolean,
 	isExternal: boolean,
 ): string {
-	if (isExternal) return "Ext";
+	// An H3C's per-hotend external inputs (stored as 255, 2-8) and its AMS 3H (unit 32)
+	if (isExternal)
+		return trayId >= 2 ? rackExternalLabel(externalTrayId(trayId)) : "Ext";
+	if (amsId === AMS3H_UNIT_ID) return `3H-${trayId + 1}`;
 	// Convert AMS ID to letter (A, B, C, D)
 	// AMS-HT uses IDs starting at 128
 	const letter = String.fromCharCode(
@@ -449,7 +460,10 @@ export function getGlobalTrayId(
 	trayId: number,
 	isExternal: boolean,
 ): number {
-	if (isExternal) return 254 + trayId;
+	// 0 -> 254, 1 -> 255; an H3C's per-hotend inputs 2-8 -> 247-253
+	if (isExternal) return externalTrayId(trayId);
+	// The H3C's AMS 3H (unit 32): Studio's 28 + slot
+	if (amsId === AMS3H_UNIT_ID) return ams3hGlobalTrayId(trayId);
 	// AMS-HT units have IDs starting at 128 with a single tray — use ID directly
 	if (amsId >= 128) return amsId;
 	return amsId * 4 + trayId;
@@ -1170,7 +1184,7 @@ function activeSlotCandidates(status?: PrinterStatus): Array<{
 
 	for (const vt of status.vt_tray ?? []) {
 		const globalTrayId = vt.id ?? 254;
-		const trayId = globalTrayId >= 254 ? globalTrayId - 254 : 0;
+		const trayId = globalTrayId >= 247 ? externalSlotIndex(globalTrayId) : 0;
 		if (
 			trayNow === globalTrayId ||
 			(trayNow === 254 && globalTrayId === 254)
@@ -1203,7 +1217,7 @@ function fallbackSlotCandidates(status?: PrinterStatus): Array<{
 			const globalTrayId = vt.id ?? 254;
 			candidates.push({
 				amsId: 255,
-				trayId: globalTrayId >= 254 ? globalTrayId - 254 : 0,
+				trayId: globalTrayId >= 247 ? externalSlotIndex(globalTrayId) : 0,
 				globalTrayId,
 				tray: vt,
 			});

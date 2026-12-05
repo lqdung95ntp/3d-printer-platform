@@ -1,6 +1,6 @@
-// Printbuddy Service Worker
-const CACHE_NAME = 'printbuddy-v1';
-const STATIC_CACHE = 'printbuddy-static-v1';
+// BeE Printer Farm Service Worker
+const CACHE_NAME = 'bee-printer-farm-v2';
+const STATIC_CACHE = 'bee-printer-farm-static-v2';
 
 // Static assets to cache on install
 const STATIC_ASSETS = [
@@ -181,7 +181,7 @@ self.addEventListener('push', (event) => {
 
   const data = event.data.json();
   const options = {
-    body: data.body || 'New notification from Printbuddy',
+    body: data.body || 'New notification from BeE Printer Farm',
     icon: '/img/android-chrome-192x192.png',
     badge: '/img/favicon-32x32.png',
     vibrate: [100, 50, 100],
@@ -191,7 +191,7 @@ self.addEventListener('push', (event) => {
   };
 
   event.waitUntil(
-    self.registration.showNotification(data.title || 'Printbuddy', options)
+    self.registration.showNotification(data.title || 'BeE Printer Farm', options)
   );
 });
 

@@ -1,0 +1,1 @@
+import{r as s}from"./vendor-react-zRNPI4Z4.js";const i=768;function c(){const[o,t]=s.useState(()=>typeof window<"u"?window.innerWidth<i:!1);return s.useEffect(()=>{const e=window.matchMedia(`(max-width: ${i-1}px)`),n=a=>{t(a.matches)};return t(e.matches),e.addEventListener("change",n),()=>e.removeEventListener("change",n)},[]),o}export{c as u};

@@ -207,6 +207,7 @@ async def _build_settings_response(db: AsyncSession, is_api_key: bool = False) -
             "stagger_interval_minutes",
             "print_farm_monitor_refresh_interval",
             "forecast_global_lead_time_days",
+            "moonraker_archive_gcode_max_mb",
             "session_max_hours",
             "obico_poll_interval",
             "octoeverywhere_interval",

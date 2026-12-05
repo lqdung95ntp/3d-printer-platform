@@ -3,6 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, VideoOff, WifiOff } from 'lucide-react';
 import { getAuthToken, withStreamToken } from '../api/client';
 import { formatDuration } from '../utils/date';
+import { useStreamImgRef } from '../hooks/useStreamImgRef';
+import { useCommitted } from '../hooks/useCommitted';
+import { useCameraViewerId } from '../hooks/useCameraViewerId';
 
 export type CameraTileMode = 'live' | 'snapshot' | 'paused';
 export type CameraTileStatusMode = 'off' | 'compact' | 'full';
@@ -78,6 +81,12 @@ export function CameraTile({
   const [bust, setBust] = useState(0);
   const [errored, setErrored] = useState(false);
   const lastModeRef = useRef<CameraTileMode>(mode);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  // On its stream and its /camera/stop: the stop names this tile's viewer.
+  const viewerId = useCameraViewerId();
+  const attachImg = useStreamImgRef(imgRef);
+  // No stream until committed: a render React throws away must not open one.
+  const committed = useCommitted();
 
   // Tell the backend to release its MJPEG transcoder when this tile stops
   // being live — either by unmounting or by transitioning to snapshot/paused.
@@ -90,7 +99,7 @@ export function CameraTile({
       const headers: Record<string, string> = {};
       const token = getAuthToken();
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      fetch(`/api/v1/printers/${printerId}/camera/stop`, {
+      fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
         method: 'POST',
         keepalive: true,
         headers,
@@ -98,7 +107,7 @@ export function CameraTile({
     }
     setErrored(false);
     setBust((b) => b + 1);
-  }, [mode, printerId]);
+  }, [mode, printerId, viewerId]);
 
   useEffect(() => {
     return () => {
@@ -106,14 +115,14 @@ export function CameraTile({
         const headers: Record<string, string> = {};
         const token = getAuthToken();
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        fetch(`/api/v1/printers/${printerId}/camera/stop`, {
+        fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
           method: 'POST',
           keepalive: true,
           headers,
         }).catch(() => {});
       }
     };
-  }, [printerId]);
+  }, [printerId, viewerId]);
 
   useEffect(() => {
     if (mode !== 'snapshot') return;
@@ -122,7 +131,7 @@ export function CameraTile({
   }, [mode, snapshotIntervalMs]);
 
   const liveUrl = withStreamToken(
-    `/api/v1/printers/${printerId}/camera/stream?fps=${LIVE_FPS}&t=${bust}`,
+    `/api/v1/printers/${printerId}/camera/stream?fps=${LIVE_FPS}&t=${bust}&viewer=${viewerId}`,
   );
   const snapshotUrl = withStreamToken(
     `/api/v1/printers/${printerId}/camera/snapshot?t=${bust}`,
@@ -168,14 +177,18 @@ export function CameraTile({
         </div>
       ) : (
         <img
+          ref={attachImg}
           key={`${mode}-${bust}`}
-          src={mode === 'live' ? liveUrl : snapshotUrl}
+          src={!committed ? undefined : mode === 'live' ? liveUrl : snapshotUrl}
           alt={printerName}
           draggable={false}
           loading="lazy"
           className="h-full w-full select-none object-contain"
           style={{ transform }}
-          onError={() => setErrored(true)}
+          onError={(e) => {
+            if (!e.currentTarget.getAttribute('src')) return;
+            setErrored(true);
+          }}
         />
       )}
 

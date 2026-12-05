@@ -392,6 +392,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
 		mutationFn: (data: SmartPlugCreate) => api.createSmartPlug(data),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
+			queryClient.invalidateQueries({ queryKey: ["smart-plug-statuses"] });
 			// Also invalidate printer card HA entity queries
 			queryClient.invalidateQueries({
 				queryKey: ["scriptPlugsByPrinter"],
@@ -409,6 +410,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
 			api.updateSmartPlug(plug!.id, data),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
+			queryClient.invalidateQueries({ queryKey: ["smart-plug-statuses"] });
 			// Also invalidate printer card HA entity queries
 			queryClient.invalidateQueries({
 				queryKey: ["scriptPlugsByPrinter"],

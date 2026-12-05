@@ -1,33 +1,11 @@
-import { Component, type ReactNode, type ErrorInfo } from 'react';
+import { Component, Suspense, type ReactNode, type ErrorInfo } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { Loader2 } from 'lucide-react';
 import { api } from './api/client';
 import { useFarmBrandingSync } from './hooks/useFarmBrandingSync';
 import { Layout } from './components/Layout';
-import { PrintersPage } from './pages/PrintersPage';
-import { ArchivesPage } from './pages/ArchivesPage';
-import { QueuePage } from './pages/QueuePage';
-import { StatsPage } from './pages/StatsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { ProfilesPage } from './pages/ProfilesPage';
-import { MaintenancePage } from './pages/MaintenancePage';
-import { ProjectsPage } from './pages/ProjectsPage';
-import { ProjectDetailPage } from './pages/ProjectDetailPage';
-import { FileManagerPage } from './pages/FileManagerPage';
-import { LibraryTrashPage } from './pages/LibraryTrashPage';
-import { CameraPage } from './pages/CameraPage';
-import { StreamOverlayPage } from './pages/StreamOverlayPage';
-import { ExternalLinkPage } from './pages/ExternalLinkPage';
-import { GroupEditPage } from './pages/GroupEditPage';
-import InventoryPage from './pages/InventoryPage';
-import { MakerworldPage } from './pages/MakerworldPage';
-import { SystemInfoPage } from './pages/SystemInfoPage';
-import { LoginPage } from './pages/LoginPage';
-import { SetupPage } from './pages/SetupPage';
-import { NotificationsPage } from './pages/NotificationsPage';
-import { GCodeViewerPage } from './pages/GCodeViewerPage';
-import { FarmCommandCenterPage } from './pages/FarmCommandCenterPage';
-import { PrintFarmMonitorPage } from './pages/PrintFarmMonitorPage';
+import { lazyWithRetry } from './utils/lazyPage';
 import { appBasePath } from './utils/assetPaths';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useBrowserTabPrintProgress } from './hooks/useBrowserTabPrintProgress';
@@ -40,6 +18,39 @@ import { ColorCatalogProvider } from './contexts/ColorCatalogContext';
 import { ProLicenseProvider } from './contexts/ProLicenseContext';
 import { EmbeddedCameraProvider } from './contexts/EmbeddedCameraContext';
 import { UpgradeModal } from './components/UpgradeModal';
+
+const PrintersPage = lazyWithRetry(() => import('./pages/PrintersPage').then((m) => ({ default: m.PrintersPage })));
+const ArchivesPage = lazyWithRetry(() => import('./pages/ArchivesPage').then((m) => ({ default: m.ArchivesPage })));
+const QueuePage = lazyWithRetry(() => import('./pages/QueuePage').then((m) => ({ default: m.QueuePage })));
+const StatsPage = lazyWithRetry(() => import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })));
+const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const ProfilesPage = lazyWithRetry(() => import('./pages/ProfilesPage').then((m) => ({ default: m.ProfilesPage })));
+const MaintenancePage = lazyWithRetry(() => import('./pages/MaintenancePage').then((m) => ({ default: m.MaintenancePage })));
+const ProjectsPage = lazyWithRetry(() => import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })));
+const ProjectDetailPage = lazyWithRetry(() => import('./pages/ProjectDetailPage').then((m) => ({ default: m.ProjectDetailPage })));
+const FileManagerPage = lazyWithRetry(() => import('./pages/FileManagerPage').then((m) => ({ default: m.FileManagerPage })));
+const LibraryTrashPage = lazyWithRetry(() => import('./pages/LibraryTrashPage').then((m) => ({ default: m.LibraryTrashPage })));
+const CameraPage = lazyWithRetry(() => import('./pages/CameraPage').then((m) => ({ default: m.CameraPage })));
+const StreamOverlayPage = lazyWithRetry(() => import('./pages/StreamOverlayPage').then((m) => ({ default: m.StreamOverlayPage })));
+const ExternalLinkPage = lazyWithRetry(() => import('./pages/ExternalLinkPage').then((m) => ({ default: m.ExternalLinkPage })));
+const GroupEditPage = lazyWithRetry(() => import('./pages/GroupEditPage').then((m) => ({ default: m.GroupEditPage })));
+const InventoryPage = lazyWithRetry(() => import('./pages/InventoryPage'));
+const MakerworldPage = lazyWithRetry(() => import('./pages/MakerworldPage').then((m) => ({ default: m.MakerworldPage })));
+const SystemInfoPage = lazyWithRetry(() => import('./pages/SystemInfoPage').then((m) => ({ default: m.SystemInfoPage })));
+const LoginPage = lazyWithRetry(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+const SetupPage = lazyWithRetry(() => import('./pages/SetupPage').then((m) => ({ default: m.SetupPage })));
+const NotificationsPage = lazyWithRetry(() => import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })));
+const GCodeViewerPage = lazyWithRetry(() => import('./pages/GCodeViewerPage').then((m) => ({ default: m.GCodeViewerPage })));
+const FarmCommandCenterPage = lazyWithRetry(() => import('./pages/FarmCommandCenterPage').then((m) => ({ default: m.FarmCommandCenterPage })));
+const PrintFarmMonitorPage = lazyWithRetry(() => import('./pages/PrintFarmMonitorPage').then((m) => ({ default: m.PrintFarmMonitorPage })));
+
+function FullScreenRouteFallback() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-bambu-dark text-bambu-gray">
+      <Loader2 className="w-6 h-6 animate-spin text-bambu-green" />
+    </div>
+  );
+}
 class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null; errorInfo: ErrorInfo | null }> {
   state = { error: null as Error | null, errorInfo: null as ErrorInfo | null };
 
@@ -183,19 +194,19 @@ function App() {
               <UpgradeModal />
               <Routes>
                 {/* Setup page - only accessible if auth not enabled */}
-                <Route path="/setup" element={<SetupRoute><SetupPage /></SetupRoute>} />
+                <Route path="/setup" element={<SetupRoute><Suspense fallback={<FullScreenRouteFallback />}><SetupPage /></Suspense></SetupRoute>} />
 
                 {/* Login page */}
-                <Route path="/login" element={<LoginPage />} />
+                <Route path="/login" element={<Suspense fallback={<FullScreenRouteFallback />}><LoginPage /></Suspense>} />
 
                 {/* Camera page - standalone, no layout, no WebSocket (doesn't need real-time updates) */}
-                <Route path="/camera/:printerId" element={<CameraPage />} />
+                <Route path="/camera/:printerId" element={<Suspense fallback={<FullScreenRouteFallback />}><CameraPage /></Suspense>} />
 
                 {/* Stream overlay page - standalone for OBS/streaming embeds, no auth required */}
-                <Route path="/overlay/:printerId" element={<StreamOverlayPage />} />
+                <Route path="/overlay/:printerId" element={<Suspense fallback={<FullScreenRouteFallback />}><StreamOverlayPage /></Suspense>} />
 
                 {/* TV/kiosk farm monitor - opened from Farm Command Center TV Mode */}
-                <Route path="/farm-monitor" element={<ProtectedRoute><WebSocketProvider><PrintFarmMonitorPage /></WebSocketProvider></ProtectedRoute>} />
+                <Route path="/farm-monitor" element={<ProtectedRoute><WebSocketProvider><Suspense fallback={<FullScreenRouteFallback />}><PrintFarmMonitorPage /></Suspense></WebSocketProvider></ProtectedRoute>} />
 
                 {/* Main app with WebSocket for real-time updates */}
                 <Route element={<ProtectedRoute><WebSocketProvider><Layout /></WebSocketProvider></ProtectedRoute>}>

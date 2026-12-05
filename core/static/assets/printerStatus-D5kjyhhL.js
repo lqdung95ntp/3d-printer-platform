@@ -1,0 +1,1 @@
+function n(e,r=!1){if(!e?.connected)return"offline";if(r)return"error";switch(e.state){case"RUNNING":return"printing";case"PAUSE":return"paused";case"FINISH":case"FAILED":return"finished";default:return"idle"}}export{n as c};

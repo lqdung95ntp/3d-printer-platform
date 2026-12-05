@@ -423,7 +423,9 @@ export interface AMSUnit {
 	dry_sf_reason: number[]; // Cannot-dry reasons (1=InsufficientPower, 8=NeedPluginPower)
 	dry_target_temp?: number | null; // Active-cycle target °C
 	dry_filament?: string | null; // Active-cycle filament name
-	module_type: string; // "ams", "n3f", "n3s"
+	module_type: string; // "ams", "n3f", "n3s", "n10a" (the H3C's AMS 3H)
+	ams_type?: number | null; // Bambu Studio's AMS type; 6 = AMS 3H (H3C, nine slots)
+	dry_zone_slots?: number[]; // AMS 3H: the slots (0-8) of the zone that can dry
 }
 
 export interface NozzleInfo {
@@ -1195,6 +1197,7 @@ export type CalibrationMode = "off" | "on" | "auto";
 
 export interface AppSettings {
 	auto_archive: boolean;
+	moonraker_archive_gcode_max_mb?: number;
 	save_thumbnails: boolean;
 	capture_finish_photo: boolean;
 	finish_photo_restore_plate?: boolean;
@@ -5547,6 +5550,10 @@ export const api = {
 			`/archives/${archiveId}/filament-requirements${qs.toString() ? `?${qs}` : ""}`,
 		);
 	},
+	fetchArchivePrinterFile: (archiveId: number) =>
+		request<Archive>(`/archives/${archiveId}/fetch-printer-file`, {
+			method: "POST",
+		}),
 	reprintArchive: (
 		archiveId: number,
 		printerId: number,
@@ -5928,6 +5935,8 @@ export const api = {
 		),
 	getSmartPlugStatus: (id: number) =>
 		request<SmartPlugStatus>(`/smart-plugs/${id}/status`),
+	getSmartPlugStatuses: () =>
+		request<Record<number, SmartPlugStatus>>("/smart-plugs/statuses"),
 	testSmartPlugConnection: (
 		ip_address: string,
 		username?: string | null,

@@ -1,7 +1,8 @@
 """Service for communicating with Home Assistant via REST API."""
 
+import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import httpx
@@ -31,6 +32,14 @@ class HomeAssistantService:
             "Content-Type": "application/json",
         }
 
+    def _client_timeout(self) -> httpx.Timeout:
+        return httpx.Timeout(
+            connect=min(3.0, self.timeout),
+            read=self.timeout,
+            write=min(3.0, self.timeout),
+            pool=min(3.0, self.timeout),
+        )
+
     async def get_status(self, plug: "SmartPlug") -> dict:
         """Get current state of HA entity.
 
@@ -43,7 +52,7 @@ class HomeAssistantService:
             return {"state": None, "reachable": False, "device_name": None}
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self._client_timeout()) as client:
                 response = await client.get(
                     f"{self.base_url}/api/states/{plug.ha_entity_id}",
                     headers=self._headers(),
@@ -125,18 +134,25 @@ class HomeAssistantService:
         total = None
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                # Fetch power from dedicated sensor entity if configured
+            async with httpx.AsyncClient(timeout=self._client_timeout()) as client:
+                # Fetch configured sensor entities concurrently instead of sequentially
+                sensor_tasks: list[tuple[str, Any]] = []
                 if plug.ha_power_entity:
-                    power = await self._get_sensor_value(client, plug.ha_power_entity)
-
-                # Fetch today's energy from dedicated sensor entity if configured
+                    sensor_tasks.append(("power", self._get_sensor_value(client, plug.ha_power_entity)))
                 if plug.ha_energy_today_entity:
-                    today = await self._get_sensor_value(client, plug.ha_energy_today_entity)
-
-                # Fetch total energy from dedicated sensor entity if configured
+                    sensor_tasks.append(("today", self._get_sensor_value(client, plug.ha_energy_today_entity)))
                 if plug.ha_energy_total_entity:
-                    total = await self._get_sensor_value(client, plug.ha_energy_total_entity)
+                    sensor_tasks.append(("total", self._get_sensor_value(client, plug.ha_energy_total_entity)))
+
+                if sensor_tasks:
+                    sensor_values = await asyncio.gather(*(coro for _, coro in sensor_tasks))
+                    for (field, _), value in zip(sensor_tasks, sensor_values, strict=True):
+                        if field == "power":
+                            power = value
+                        elif field == "today":
+                            today = value
+                        elif field == "total":
+                            total = value
 
                 # Fallback: try switch entity attributes (original behavior)
                 if power is None:

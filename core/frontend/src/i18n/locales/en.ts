@@ -598,6 +598,10 @@ export default {
 			failedToStart: "Failed to start discovery",
 		},
 		// AMS Drying
+		// H3C AMS 3H
+		ams3h: {
+			dryZone: 'Dryer: slots {{slots}}',
+		},
 		drying: {
 			start: "Start Drying",
 			stop: "Stop Drying",
@@ -888,6 +892,8 @@ export default {
 			failedScanTimelapse: "Failed to scan for timelapse",
 			failedAttachTimelapse: "Failed to attach timelapse",
 			timelapseRemoved: "Timelapse removed",
+			printerFileFetched: 'G-code fetched from the printer',
+			printerFileFetchFailed: 'Could not fetch the G-code from the printer',
 			failedRemoveTimelapse: "Failed to remove timelapse",
 			timelapseUploaded: "Timelapse uploaded: {{filename}}",
 			failedUploadTimelapse: "Failed to upload timelapse",
@@ -1002,6 +1008,7 @@ export default {
 			slicedFor: "Sliced for {{model}}",
 			uploadedBy: "Uploaded By",
 			noPermissionReprint: "You do not have permission to reprint",
+			fetchFromPrinter: 'The G-code is fetched from the printer first',
 			noFileForReprint:
 				"No 3MF file available — the file could not be downloaded from the printer when the print was recorded",
 			noPermissionEdit: "You do not have permission to edit archives",
@@ -2615,6 +2622,8 @@ export default {
 		autoArchivePrints: "Auto-archive prints",
 		autoArchiveDescription:
 			"Automatically save 3MF files when prints complete",
+		moonrakerArchiveGcode: 'Keep G-code of Klipper prints',
+		moonrakerArchiveGcodeDescription: 'Prints started from Fluidd, Mainsail or a slicer are copied into the archive up to this size, so you can reprint them. 0 turns it off.',
 		saveThumbnailsDescription:
 			"Extract and save preview images from 3MF files",
 		captureFinishPhotoDescription:

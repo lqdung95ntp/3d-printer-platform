@@ -556,6 +556,10 @@ export default {
 			failedToStart: "啟動發現失敗",
 		},
 		// AMS Drying
+		// H3C AMS 3H
+		ams3h: {
+			dryZone: '烘乾: 槽位 {{slots}}',
+		},
 		drying: {
 			start: "開始乾燥",
 			stop: "停止乾燥",
@@ -770,6 +774,8 @@ export default {
 			failedScanTimelapse: "掃描縮時攝影失敗",
 			failedAttachTimelapse: "附加縮時攝影失敗",
 			timelapseRemoved: "縮時攝影已移除",
+			printerFileFetched: '已從印表機取得 G-code',
+			printerFileFetchFailed: '無法從印表機取得 G-code',
 			failedRemoveTimelapse: "移除縮時攝影失敗",
 			timelapseUploaded: "縮時攝影已上傳：{{filename}}",
 			failedUploadTimelapse: "上傳縮時攝影失敗",
@@ -883,6 +889,7 @@ export default {
 			slicedFor: "為 {{model}} 切片",
 			uploadedBy: "上傳者",
 			noPermissionReprint: "您沒有重新列印的權限",
+			fetchFromPrinter: '將先從印表機取得 G-code',
 			noFileForReprint:
 				"無可用的 3MF 檔案 — 列印紀錄時無法從印表機下載該檔案",
 			noPermissionEdit: "您沒有編輯歸檔的權限",
@@ -2269,6 +2276,8 @@ export default {
 			"在瀏覽器分頁中顯示目前列印的百分比和進度環。",
 		autoArchivePrints: "自動歸檔列印",
 		autoArchiveDescription: "列印完成時自動儲存3MF檔案",
+		moonrakerArchiveGcode: '保留 Klipper 列印的 G-code',
+		moonrakerArchiveGcodeDescription: '從 Fluidd、Mainsail 或切片軟體啟動的列印，會在此大小以內複製到歸檔中，以便重新列印。0 表示關閉。',
 		saveThumbnailsDescription: "從3MF檔案中提取並儲存預覽影像",
 		captureFinishPhotoDescription: "列印完成時從印表機攝影機拍照",
 		finishPhotoRestorePlate: "為完成照片抬升熱床",

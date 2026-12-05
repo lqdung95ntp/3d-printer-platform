@@ -1012,6 +1012,16 @@ async def _delete_related_queue_items(db: AsyncSession, archive_id: int) -> int:
     return result.rowcount or 0
 
 
+def resolve_archive_dir(archive: PrintArchive) -> Path:
+    """Return the directory for an archive's files, creating ``_fileless/<id>`` if needed."""
+    if archive.file_path:
+        archive_dir = (settings.base_dir / archive.file_path).parent
+    else:
+        archive_dir = settings.archive_dir / "_fileless" / str(archive.id)
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    return archive_dir
+
+
 class ArchiveService:
     """Service for archiving print jobs."""
 

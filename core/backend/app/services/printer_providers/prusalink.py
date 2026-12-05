@@ -12,6 +12,7 @@ from urllib.parse import quote, urljoin
 import httpx
 
 from backend.app.services.bambu_mqtt import FilaSwitchState, NozzleInfo, PrintOptions
+from backend.app.services.printer_providers._http_common import serialized_status_update
 
 logger = logging.getLogger(__name__)
 
@@ -596,6 +597,7 @@ class PrusaLinkPrinterClient:
             if self.on_print_complete:
                 self.on_print_complete(payload)
 
+    @serialized_status_update
     def request_status_update(self) -> bool:
         previous_state = self._last_state if self._has_status_sample else None
         if self.api_mode == "legacy":

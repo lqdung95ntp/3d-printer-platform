@@ -24,7 +24,11 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api/client";
-import type { SmartPlug, SmartPlugUpdate } from "../api/client";
+import type {
+	SmartPlug,
+	SmartPlugStatus,
+	SmartPlugUpdate,
+} from "../api/client";
 import { Card, CardContent } from "./Card";
 import { Button } from "./Button";
 import { ConfirmModal } from "./ConfirmModal";
@@ -34,9 +38,18 @@ import { useProLicense } from "../contexts/ProLicenseContext";
 interface SmartPlugCardProps {
 	plug: SmartPlug;
 	onEdit: (plug: SmartPlug) => void;
+	useExternalStatus?: boolean;
+	externalStatus?: SmartPlugStatus | null;
+	externalStatusLoading?: boolean;
 }
 
-export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
+export function SmartPlugCard({
+	plug,
+	onEdit,
+	useExternalStatus = false,
+	externalStatus,
+	externalStatusLoading = false,
+}: SmartPlugCardProps) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
 	const { showToast } = useToast();
@@ -46,12 +59,17 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
 	const [showPowerOffConfirm, setShowPowerOffConfirm] = useState(false);
 	const [isExpanded, setIsExpanded] = useState(false);
 
-	// Fetch current status
-	const { data: status, isLoading: statusLoading } = useQuery({
+	// Fetch current status (skipped when parent supplies batched statuses)
+	const { data: fetchedStatus, isLoading: fetchedStatusLoading } = useQuery({
 		queryKey: ["smart-plug-status", plug.id],
 		queryFn: () => api.getSmartPlugStatus(plug.id),
+		enabled: !useExternalStatus,
 		refetchInterval: 30000, // Refresh every 30 seconds
 	});
+	const status = useExternalStatus ? (externalStatus ?? undefined) : fetchedStatus;
+	const statusLoading = useExternalStatus
+		? externalStatusLoading && !externalStatus
+		: fetchedStatusLoading;
 
 	// Fetch printers for linking
 	const { data: printers } = useQuery({
@@ -70,12 +88,18 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
 			await queryClient.cancelQueries({
 				queryKey: ["smart-plug-status", plug.id],
 			});
+			await queryClient.cancelQueries({
+				queryKey: ["smart-plug-statuses"],
+			});
 
-			// Snapshot the previous value
+			// Snapshot the previous values
 			const previousStatus = queryClient.getQueryData([
 				"smart-plug-status",
 				plug.id,
 			]);
+			const previousStatuses = queryClient.getQueryData<
+				Record<number, SmartPlugStatus>
+			>(["smart-plug-statuses"]);
 
 			// Optimistically update to the new value
 			const newState =
@@ -93,8 +117,27 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
 					state: newState,
 				}),
 			);
+			queryClient.setQueryData<Record<number, SmartPlugStatus>>(
+				["smart-plug-statuses"],
+				(old) => {
+					if (!old) return old;
+					const prev = old[plug.id];
+					return {
+						...old,
+						[plug.id]: {
+							state: newState,
+							reachable: true,
+							device_name: prev?.device_name ?? null,
+							energy:
+								newState === "OFF" && prev?.energy
+									? { ...prev.energy, power: 0 }
+									: (prev?.energy ?? null),
+						},
+					};
+				},
+			);
 
-			return { previousStatus };
+			return { previousStatus, previousStatuses };
 		},
 		onError: (_err, action, context) => {
 			// Rollback on error
@@ -102,6 +145,12 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
 				queryClient.setQueryData(
 					["smart-plug-status", plug.id],
 					context.previousStatus,
+				);
+			}
+			if (context?.previousStatuses) {
+				queryClient.setQueryData(
+					["smart-plug-statuses"],
+					context.previousStatuses,
 				);
 			}
 			showToast(
@@ -115,6 +164,9 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
 				queryClient.invalidateQueries({
 					queryKey: ["smart-plug-status", plug.id],
 				});
+				queryClient.invalidateQueries({
+					queryKey: ["smart-plug-statuses"],
+				});
 				queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
 			}, 1000);
 		},
@@ -126,6 +178,7 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
 			api.updateSmartPlug(plug.id, data),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
+			queryClient.invalidateQueries({ queryKey: ["smart-plug-statuses"] });
 			// Also invalidate printer-specific smart plug queries to keep PrintersPage in sync
 			if (plug.printer_id) {
 				queryClient.invalidateQueries({
@@ -143,6 +196,7 @@ export function SmartPlugCard({ plug, onEdit }: SmartPlugCardProps) {
 		mutationFn: () => api.deleteSmartPlug(plug.id),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
+			queryClient.invalidateQueries({ queryKey: ["smart-plug-statuses"] });
 			// Also invalidate printer card HA entity queries
 			if (plug.printer_id) {
 				queryClient.invalidateQueries({

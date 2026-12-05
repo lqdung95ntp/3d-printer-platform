@@ -585,6 +585,10 @@ export default {
 			failedToStart: "Erkennung konnte nicht gestartet werden",
 		},
 		// AMS Drying
+		// H3C AMS 3H
+		ams3h: {
+			dryZone: 'Trockner: Slots {{slots}}',
+		},
 		drying: {
 			start: "Trocknung starten",
 			stop: "Trocknung stoppen",
@@ -811,6 +815,8 @@ export default {
 			failedScanTimelapse: "Fehler beim Suchen nach Zeitraffer",
 			failedAttachTimelapse: "Fehler beim Anhängen des Zeitraffers",
 			timelapseRemoved: "Zeitraffer entfernt",
+			printerFileFetched: 'G-code vom Drucker geholt',
+			printerFileFetchFailed: 'G-code konnte nicht vom Drucker geholt werden',
 			failedRemoveTimelapse: "Fehler beim Entfernen des Zeitraffers",
 			timelapseUploaded: "Zeitraffer hochgeladen: {{filename}}",
 			failedUploadTimelapse: "Fehler beim Hochladen des Zeitraffers",
@@ -930,6 +936,7 @@ export default {
 			uploadedBy: "Hochgeladen von",
 			noPermissionReprint:
 				"Sie haben keine Berechtigung, erneut zu drucken",
+			fetchFromPrinter: 'Der G-code wird zuerst vom Drucker geholt',
 			noFileForReprint:
 				"Keine 3MF-Datei verfügbar — die Datei konnte beim Aufzeichnen des Drucks nicht vom Drucker heruntergeladen werden",
 			noPermissionEdit:
@@ -2447,6 +2454,8 @@ export default {
 		autoArchivePrints: "Drucke automatisch archivieren",
 		autoArchiveDescription:
 			"3MF-Dateien automatisch speichern, wenn Drucke abgeschlossen sind",
+		moonrakerArchiveGcode: 'G-Code von Klipper-Drucken behalten',
+		moonrakerArchiveGcodeDescription: 'Drucke, die aus Fluidd, Mainsail oder einem Slicer gestartet wurden, werden bis zu dieser Größe ins Archiv kopiert, damit sie erneut gedruckt werden können. 0 schaltet es aus.',
 		saveThumbnailsDescription:
 			"Vorschaubilder aus 3MF-Dateien extrahieren und speichern",
 		captureFinishPhotoDescription:

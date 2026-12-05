@@ -537,6 +537,10 @@ export default {
       failedToStart: '启动发现失败',
     },
     // AMS Drying
+    // H3C AMS 3H
+    ams3h: {
+      dryZone: '烘干: 槽位 {{slots}}',
+    },
     drying: {
       start: '开始干燥',
       stop: '停止干燥',
@@ -745,6 +749,8 @@ export default {
       failedScanTimelapse: '扫描延时摄影失败',
       failedAttachTimelapse: '附加延时摄影失败',
       timelapseRemoved: '延时摄影已移除',
+      printerFileFetched: '已从打印机获取 G-code',
+      printerFileFetchFailed: '无法从打印机获取 G-code',
       failedRemoveTimelapse: '移除延时摄影失败',
       timelapseUploaded: '延时摄影已上传：{{filename}}',
       failedUploadTimelapse: '上传延时摄影失败',
@@ -856,6 +862,7 @@ export default {
       slicedFor: '为 {{model}} 切片',
       uploadedBy: '上传者',
       noPermissionReprint: '您没有重新打印的权限',
+      fetchFromPrinter: '将先从打印机获取 G-code',
       noFileForReprint: '无可用的 3MF 文件 — 打印记录时无法从打印机下载该文件',
       noPermissionEdit: '您没有编辑归档的权限',
       noPermissionDelete: '您没有删除归档的权限',
@@ -2175,6 +2182,8 @@ export default {
     progressInTitleDescription: '在浏览器标签页中显示当前打印的百分比和进度环。',
     autoArchivePrints: '自动归档打印',
     autoArchiveDescription: '打印完成时自动保存3MF文件',
+    moonrakerArchiveGcode: '保留 Klipper 打印的 G-code',
+    moonrakerArchiveGcodeDescription: '从 Fluidd、Mainsail 或切片软件启动的打印，会在此大小以内复制到归档中，以便重新打印。0 表示关闭。',
     saveThumbnailsDescription: '从3MF文件中提取并保存预览图像',
     captureFinishPhotoDescription: '打印完成时从打印机摄像头拍照',
     finishPhotoRestorePlate: '为完成照片抬升热床',

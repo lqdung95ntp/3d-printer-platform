@@ -481,6 +481,7 @@ export function PrintModal({
 		queryKey: ["library-file", libraryFileId],
 		queryFn: () => api.getLibraryFile(libraryFileId!),
 		enabled: isLibraryFile && !!libraryFileId,
+		staleTime: 5 * 60 * 1000,
 	});
 
 	// Get sliced_for_model from archive or library file
@@ -494,6 +495,7 @@ export function PrintModal({
 		queryKey: ["archive-plates", archiveId],
 		queryFn: () => api.getArchivePlates(archiveId!),
 		enabled: !!archiveId && !isLibraryFile,
+		staleTime: 5 * 60 * 1000,
 		retry: false,
 	});
 
@@ -502,6 +504,7 @@ export function PrintModal({
 		queryKey: ["library-file-plates", libraryFileId],
 		queryFn: () => api.getLibraryFilePlates(libraryFileId!),
 		enabled: isLibraryFile && !!libraryFileId,
+		staleTime: 5 * 60 * 1000,
 	});
 
 	// Combine plates data from either source
@@ -520,6 +523,7 @@ export function PrintModal({
 				!!archiveId &&
 				!isLibraryFile &&
 				(selectedPlate !== null || !platesData?.is_multi_plate),
+			staleTime: 5 * 60 * 1000,
 			retry: false,
 		});
 
@@ -535,6 +539,7 @@ export function PrintModal({
 			isLibraryFile &&
 			!!libraryFileId &&
 			(selectedPlate !== null || !platesData?.is_multi_plate),
+		staleTime: 5 * 60 * 1000,
 	});
 
 	// Track if archive data couldn't be loaded (archive deleted or file missing)
@@ -557,11 +562,13 @@ export function PrintModal({
 		enabled: assignmentMode === "model" && !!targetModel,
 	});
 
-	// Only fetch printer status when single printer selected (for filament mapping)
+	// Reuse the live WebSocket-populated ['printerStatus', id] cache so AMS &
+	// External Spool slots render immediately when opening the print dialog.
 	const { data: printerStatus } = useQuery({
-		queryKey: ["printer-status", effectivePrinterId],
+		queryKey: ["printerStatus", effectivePrinterId],
 		queryFn: () => api.getPrinterStatus(effectivePrinterId!),
 		enabled: !!effectivePrinterId,
+		staleTime: 30 * 1000,
 	});
 
 	// Get AMS mapping from hook (only when single printer selected)

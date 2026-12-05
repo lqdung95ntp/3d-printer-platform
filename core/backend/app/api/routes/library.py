@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse as FastAPIFileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm.attributes import flag_modified
 from starlette.background import BackgroundTask
 
 from backend.app.api.routes.cloud import resolve_api_key_cloud_owner
@@ -1863,6 +1864,7 @@ async def list_files(
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
 
     file_list = []
+    metadata_dirty = False
     for f in files:
         # Extract key metadata for display
         print_name = None
@@ -1870,12 +1872,20 @@ async def list_files(
         filament_grams = None
         filament_type = None
         sliced_for_model = None
-        if f.file_type == "gcode" and f.file_metadata and "print_time_seconds" not in f.file_metadata:
+        if (
+            f.file_type == "gcode"
+            and f.file_metadata is not None
+            and "print_time_seconds" not in f.file_metadata
+            and not f.file_metadata.get("_gcode_meta_checked")
+        ):
             abs_p = to_absolute_path(f.file_path)
             if abs_p and abs_p.exists():
-                gcode_meta = extract_gcode_file_metadata(abs_p)
+                gcode_meta = await asyncio.to_thread(extract_gcode_file_metadata, abs_p)
                 if gcode_meta:
                     f.file_metadata.update(gcode_meta)
+                f.file_metadata["_gcode_meta_checked"] = True
+                flag_modified(f, "file_metadata")
+                metadata_dirty = True
 
         if f.file_metadata:
             print_name = f.file_metadata.get("print_name")
@@ -1907,6 +1917,9 @@ async def list_files(
                 sliced_for_model=sliced_for_model,
             )
         )
+
+    if metadata_dirty:
+        await db.commit()
 
     return file_list
 
@@ -2611,40 +2624,11 @@ async def download_library_files_as_zip(
     )
 
 
-@router.get("/files/{file_id}/plates")
-async def get_library_file_plates(
-    file_id: int,
-    db: AsyncSession = Depends(get_db),
-    _: User | None = Depends(require_permission_if_auth_enabled(Permission.LIBRARY_READ)),
-):
-    """Get available plates from a multi-plate 3MF library file.
-
-    Returns a list of plates with their index, name, thumbnail availability,
-    and filament requirements. For single-plate exports, returns a single plate.
-    """
-    import json
-
+def _parse_library_file_plates_sync(file_path: Path, file_id: int) -> tuple[list[dict[str, Any]], dict[str, str | None], bool]:
+    """Synchronously parse plate metadata from a 3MF library file (run in worker thread)."""
     import defusedxml.ElementTree as ET
 
-    # Get the library file
-    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
-    lib_file = result.scalar_one_or_none()
-
-    if not lib_file:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    file_path = Path(app_settings.base_dir) / lib_file.file_path
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="File not found on disk")
-
-    # Only 3MF files have plates
-    if not lib_file.filename.lower().endswith(".3mf"):
-        return {"file_id": file_id, "filename": lib_file.filename, "plates": [], "is_multi_plate": False}
-
-    plates = []
-    # Printer / process preset names the 3MF was prepared with — used by the
-    # SliceModal to default its dropdowns (#1325). Initialised here so the
-    # final return never raises NameError when the file isn't a valid zip.
+    plates: list[dict[str, Any]] = []
     embedded_presets: dict[str, str | None] = {"printer": None, "process": None}
 
     try:
@@ -2658,7 +2642,6 @@ async def get_library_file_plates(
             # If no gcode is present (source-only or unsliced), fall back to plate JSON/PNG
             plate_indices: list[int] = []
             if gcode_files:
-                # Extract plate indices from gcode filenames
                 for gf in gcode_files:
                     try:
                         plate_str = gf[15:-6]  # Remove "Metadata/plate_" and ".gcode"
@@ -2691,8 +2674,7 @@ async def get_library_file_plates(
                         plate_indices.append(index)
 
             if not plate_indices:
-                # No plate metadata found
-                return {"file_id": file_id, "filename": lib_file.filename, "plates": [], "is_multi_plate": False}
+                return [], embedded_presets, False
 
             plate_indices.sort()
 
@@ -2723,7 +2705,7 @@ async def get_library_file_plates(
                                 try:
                                     plater_id = int(value)
                                 except ValueError:
-                                    pass  # Ignore plate with non-numeric plater_id
+                                    pass
                             elif key == "plater_name" and value:
                                 plater_name = value.strip()
                         if plater_id is not None and plater_name:
@@ -2740,7 +2722,7 @@ async def get_library_file_plates(
                                         if obj_id not in plate_object_ids[plater_id]:
                                             plate_object_ids[plater_id].append(obj_id)
                 except Exception:
-                    pass  # model_settings.config is optional; skip if missing or malformed
+                    pass
 
             # Parse slice_info.config for plate metadata
             plate_metadata = {}
@@ -2759,19 +2741,18 @@ async def get_library_file_plates(
                             try:
                                 plate_index = int(value)
                             except ValueError:
-                                pass  # Ignore plate with non-numeric index
+                                pass
                         elif key == "prediction" and value:
                             try:
                                 plate_info["prediction"] = int(value)
                             except ValueError:
-                                pass  # Leave prediction as None if not a valid integer
+                                pass
                         elif key == "weight" and value:
                             try:
                                 plate_info["weight"] = float(value)
                             except ValueError:
-                                pass  # Leave weight as None if not a valid number
+                                pass
 
-                    # Get filaments used in this plate
                     for filament_elem in plate_elem.findall("filament"):
                         filament_id = filament_elem.get("id")
                         filament_type = filament_elem.get("type", "")
@@ -2797,13 +2778,11 @@ async def get_library_file_plates(
 
                     plate_info["filaments"].sort(key=lambda x: x["slot_id"])
 
-                    # Collect object names
                     for obj_elem in plate_elem.findall("object"):
                         obj_name = obj_elem.get("name")
                         if obj_name and obj_name not in plate_info["objects"]:
                             plate_info["objects"].append(obj_name)
 
-                    # Set plate name
                     if plate_index is not None:
                         custom_name = plate_names.get(plate_index)
                         if custom_name:
@@ -2871,6 +2850,41 @@ async def get_library_file_plates(
 
     except Exception as e:
         logger.warning("Failed to parse plates from library file %s: %s", file_id, e)
+
+    return plates, embedded_presets, True
+
+
+@router.get("/files/{file_id}/plates")
+async def get_library_file_plates(
+    file_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User | None = Depends(require_permission_if_auth_enabled(Permission.LIBRARY_READ)),
+):
+    """Get available plates from a multi-plate 3MF library file.
+
+    Returns a list of plates with their index, name, thumbnail availability,
+    and filament requirements. For single-plate exports, returns a single plate.
+    """
+    # Get the library file
+    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
+    lib_file = result.scalar_one_or_none()
+
+    if not lib_file:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    file_path = Path(app_settings.base_dir) / lib_file.file_path
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+
+    # Only 3MF files have plates
+    if not lib_file.filename.lower().endswith(".3mf"):
+        return {"file_id": file_id, "filename": lib_file.filename, "plates": [], "is_multi_plate": False}
+
+    plates, embedded_presets, has_plate_metadata = await asyncio.to_thread(
+        _parse_library_file_plates_sync, file_path, file_id
+    )
+    if not has_plate_metadata:
+        return {"file_id": file_id, "filename": lib_file.filename, "plates": [], "is_multi_plate": False}
 
     return {
         "file_id": file_id,
@@ -3025,6 +3039,90 @@ async def _try_preview_slice_filaments(
     )
 
 
+def _parse_3mf_filaments_sync(
+    file_path: Path, plate_id: int | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[int, int]]:
+    """Synchronously extract sliced filaments, project filaments, and nozzle mapping from a 3MF."""
+    import defusedxml.ElementTree as ET
+
+    filaments: list[dict[str, Any]] = []
+    project_filaments: list[dict[str, Any]] = []
+    nozzle_mapping: dict[int, int] = {}
+
+    with zipfile.ZipFile(file_path, "r") as zf:
+        if "Metadata/slice_info.config" in zf.namelist():
+            content = zf.read("Metadata/slice_info.config").decode()
+            root = ET.fromstring(content)
+
+            if plate_id is not None:
+                for plate_elem in root.findall(".//plate"):
+                    plate_index = None
+                    for meta in plate_elem.findall("metadata"):
+                        if meta.get("key") == "index":
+                            try:
+                                plate_index = int(meta.get("value", ""))
+                            except ValueError:
+                                pass
+                            break
+
+                    if plate_index == plate_id:
+                        for filament_elem in plate_elem.findall("filament"):
+                            filament_id = filament_elem.get("id")
+                            filament_type = filament_elem.get("type", "")
+                            filament_color = filament_elem.get("color", "")
+                            used_g = filament_elem.get("used_g", "0")
+                            used_m = filament_elem.get("used_m", "0")
+                            tray_info_idx = filament_elem.get("tray_info_idx", "")
+                            try:
+                                used_grams = float(used_g)
+                            except (ValueError, TypeError):
+                                used_grams = 0
+                            if used_grams > 0 and filament_id:
+                                filaments.append(
+                                    {
+                                        "slot_id": int(filament_id),
+                                        "type": filament_type,
+                                        "color": filament_color,
+                                        "used_grams": round(used_grams, 1),
+                                        "used_meters": float(used_m) if used_m else 0,
+                                        "tray_info_idx": tray_info_idx,
+                                        "used_in_plate": True,
+                                    }
+                                )
+                        break
+            else:
+                for filament_elem in root.findall(".//filament"):
+                    filament_id = filament_elem.get("id")
+                    filament_type = filament_elem.get("type", "")
+                    filament_color = filament_elem.get("color", "")
+                    used_g = filament_elem.get("used_g", "0")
+                    used_m = filament_elem.get("used_m", "0")
+                    tray_info_idx = filament_elem.get("tray_info_idx", "")
+                    try:
+                        used_grams = float(used_g)
+                    except (ValueError, TypeError):
+                        used_grams = 0
+                    if used_grams > 0 and filament_id:
+                        filaments.append(
+                            {
+                                "slot_id": int(filament_id),
+                                "type": filament_type,
+                                "color": filament_color,
+                                "used_grams": round(used_grams, 1),
+                                "used_meters": float(used_m) if used_m else 0,
+                                "tray_info_idx": tray_info_idx,
+                                "used_in_plate": True,
+                            }
+                        )
+
+        if not filaments:
+            project_filaments = extract_project_filaments_from_3mf(zf)
+
+        nozzle_mapping = extract_nozzle_mapping_from_3mf(zf) or {}
+
+    return filaments, project_filaments, nozzle_mapping
+
+
 @router.get("/files/{file_id}/filament-requirements")
 async def get_library_file_filament_requirements(
     file_id: int,
@@ -3041,19 +3139,7 @@ async def get_library_file_filament_requirements(
 
     Parses the 3MF file to extract filament slot IDs, types, colors, and usage.
     This enables AMS slot assignment when printing from the file manager.
-
-    Args:
-        file_id: The library file ID
-        plate_id: Optional plate index to get filaments for a specific plate
-        bundle_id / printer_name / process_name / filament_names: Optional
-            bundle context. When all four are supplied, the preview slice
-            (run for unsliced project files) uses ``slice_with_bundle``
-            against the named preset triplet instead of the embedded-
-            settings fallback. ``filament_names`` is comma- or semicolon-
-            separated to mirror the slice route's multi-color form.
     """
-    import defusedxml.ElementTree as ET
-
     # Get the library file
     result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
     lib_file = result.scalar_one_or_none()
@@ -3072,13 +3158,14 @@ async def get_library_file_filament_requirements(
         stored_filaments = (lib_file.file_metadata or {}).get("filaments")
         if isinstance(stored_filaments, list) and stored_filaments:
             return {"file_id": file_id, "filename": lib_file.filename, "plate_id": plate_id, "filaments": stored_filaments}
-        meta = extract_gcode_file_metadata(file_path)
+        meta = await asyncio.to_thread(extract_gcode_file_metadata, file_path)
         filaments = meta.get("filaments", [])
         if filaments:
             if not lib_file.file_metadata:
                 lib_file.file_metadata = meta
             else:
                 lib_file.file_metadata.update(meta)
+                flag_modified(lib_file, "file_metadata")
             await db.commit()
         return {"file_id": file_id, "filename": lib_file.filename, "plate_id": plate_id, "filaments": filaments}
 
@@ -3086,144 +3173,48 @@ async def get_library_file_filament_requirements(
     if not lib_file.filename.lower().endswith(".3mf"):
         return {"file_id": file_id, "filename": lib_file.filename, "plate_id": plate_id, "filaments": []}
 
-    filaments = []
+    filaments: list[dict[str, Any]] = []
 
     try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            # Parse slice_info.config for filament requirements
-            if "Metadata/slice_info.config" in zf.namelist():
-                content = zf.read("Metadata/slice_info.config").decode()
-                root = ET.fromstring(content)
+        filaments, project_filaments, nozzle_mapping = await asyncio.to_thread(
+            _parse_3mf_filaments_sync, file_path, plate_id
+        )
 
-                if plate_id is not None:
-                    # Find filaments for specific plate
-                    for plate_elem in root.findall(".//plate"):
-                        # Check if this is the requested plate
-                        plate_index = None
-                        for meta in plate_elem.findall("metadata"):
-                            if meta.get("key") == "index":
-                                try:
-                                    plate_index = int(meta.get("value", ""))
-                                except ValueError:
-                                    pass  # Skip plate with non-numeric index value
-                                break
+        # Unsliced project files: slice_info had no per-plate data.
+        if not filaments and project_filaments:
+            used_slot_ids: set[int] = set()
+            if plate_id is not None:
+                parsed_filament_names: list[str] | None = None
+                if filament_names:
+                    parsed_filament_names = [
+                        n.strip() for n in filament_names.replace(";", ",").split(",") if n.strip()
+                    ] or None
+                preview = await _try_preview_slice_filaments(
+                    db,
+                    kind="library_file",
+                    source_id=file_id,
+                    plate_id=plate_id,
+                    file_path=file_path,
+                    request_id=request_id,
+                    bundle_id=bundle_id,
+                    printer_name=printer_name,
+                    process_name=process_name,
+                    filament_names=parsed_filament_names,
+                )
+                if preview is not None:
+                    used_slot_ids = {f["slot_id"] for f in preview}
+            fallback_all_used = not used_slot_ids
+            for f in project_filaments:
+                f["used_in_plate"] = fallback_all_used or f["slot_id"] in used_slot_ids
+            filaments = project_filaments
 
-                        if plate_index == plate_id:
-                            # Extract filaments from this plate
-                            for filament_elem in plate_elem.findall("filament"):
-                                filament_id = filament_elem.get("id")
-                                filament_type = filament_elem.get("type", "")
-                                filament_color = filament_elem.get("color", "")
-                                used_g = filament_elem.get("used_g", "0")
-                                used_m = filament_elem.get("used_m", "0")
+        # Sort by slot ID
+        filaments.sort(key=lambda x: x["slot_id"])
 
-                                tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                                try:
-                                    used_grams = float(used_g)
-                                except (ValueError, TypeError):
-                                    used_grams = 0
-
-                                if used_grams > 0 and filament_id:
-                                    filaments.append(
-                                        {
-                                            "slot_id": int(filament_id),
-                                            "type": filament_type,
-                                            "color": filament_color,
-                                            "used_grams": round(used_grams, 1),
-                                            "used_meters": float(used_m) if used_m else 0,
-                                            "tray_info_idx": tray_info_idx,
-                                            # Sliced output already pre-filtered by used_g>0,
-                                            # so every entry that survives is in fact used by
-                                            # this plate. Print-dispatch consumers ignore the
-                                            # flag; SliceModal uses it to enable/disable rows.
-                                            "used_in_plate": True,
-                                        }
-                                    )
-                            break
-                else:
-                    # Extract all filaments with used_g > 0 (for single-plate or overview)
-                    for filament_elem in root.findall(".//filament"):
-                        filament_id = filament_elem.get("id")
-                        filament_type = filament_elem.get("type", "")
-                        filament_color = filament_elem.get("color", "")
-                        used_g = filament_elem.get("used_g", "0")
-                        used_m = filament_elem.get("used_m", "0")
-
-                        tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                        try:
-                            used_grams = float(used_g)
-                        except (ValueError, TypeError):
-                            used_grams = 0
-
-                        if used_grams > 0 and filament_id:
-                            filaments.append(
-                                {
-                                    "slot_id": int(filament_id),
-                                    "type": filament_type,
-                                    "color": filament_color,
-                                    "used_grams": round(used_grams, 1),
-                                    "used_meters": float(used_m) if used_m else 0,
-                                    "tray_info_idx": tray_info_idx,
-                                    "used_in_plate": True,
-                                }
-                            )
-
-            # Unsliced project files: slice_info had no per-plate data.
-            # Return the FULL project_settings.config AMS slot list so
-            # the slicer CLI receives a profile for every project slot
-            # (otherwise it silently fills the gap from embedded
-            # defaults — surfaces as "I picked white but the print has
-            # grey" because the source's grey support filament leaks
-            # into the output). Use the preview slice to mark which
-            # slots the picked plate actually consumes; the SliceModal
-            # disables the unused rows so the user only interacts with
-            # the dropdowns that matter, while the backend still has
-            # the complete list to pass to the CLI.
-            if not filaments:
-                project_filaments = extract_project_filaments_from_3mf(zf)
-                used_slot_ids: set[int] = set()
-                if project_filaments and plate_id is not None:
-                    # Bundle context flows through optional query params so
-                    # callers without a Bundle-tier selection (the common
-                    # case) hit the same path as before.
-                    parsed_filament_names: list[str] | None = None
-                    if filament_names:
-                        parsed_filament_names = [
-                            n.strip() for n in filament_names.replace(";", ",").split(",") if n.strip()
-                        ] or None
-                    preview = await _try_preview_slice_filaments(
-                        db,
-                        kind="library_file",
-                        source_id=file_id,
-                        plate_id=plate_id,
-                        file_path=file_path,
-                        request_id=request_id,
-                        bundle_id=bundle_id,
-                        printer_name=printer_name,
-                        process_name=process_name,
-                        filament_names=parsed_filament_names,
-                    )
-                    if preview is not None:
-                        used_slot_ids = {f["slot_id"] for f in preview}
-                # Default to "every slot is used" when preview-slice
-                # didn't produce data: better to over-enable dropdowns
-                # than under-enable and have the user unable to pick a
-                # filament the plate actually uses.
-                fallback_all_used = not used_slot_ids
-                for f in project_filaments:
-                    f["used_in_plate"] = fallback_all_used or f["slot_id"] in used_slot_ids
-                filaments = project_filaments
-
-            # Sort by slot ID
-            filaments.sort(key=lambda x: x["slot_id"])
-
-            # Enrich with nozzle mapping for dual-nozzle printers
-            nozzle_mapping = extract_nozzle_mapping_from_3mf(zf)
-            if nozzle_mapping:
-                for filament in filaments:
-                    filament["nozzle_id"] = nozzle_mapping.get(filament["slot_id"])
+        # Enrich with nozzle mapping for dual-nozzle printers
+        if nozzle_mapping:
+            for filament in filaments:
+                filament["nozzle_id"] = nozzle_mapping.get(filament["slot_id"])
 
     except Exception as e:
         logger.warning("Failed to parse filament requirements from library file %s: %s", file_id, e)

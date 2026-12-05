@@ -33,6 +33,9 @@ import {
 import { CameraDiagnoseModal } from "../components/CameraDiagnoseModal";
 import { appAssetPath } from "../utils/assetPaths";
 import { supportsAiDetection } from "../utils/printerModel";
+import { useStreamImgRef } from "../hooks/useStreamImgRef";
+import { useCommitted } from "../hooks/useCommitted";
+import { useCameraViewerId } from "../hooks/useCameraViewerId";
 
 const MAX_RECONNECT_ATTEMPTS = 5;
 const INITIAL_RECONNECT_DELAY = 2000; // 2 seconds
@@ -87,7 +90,14 @@ export function CameraPage() {
 		x: number;
 		y: number;
 	} | null>(null);
-	const imgRef = useRef<HTMLImageElement>(null);
+	// Every img the page drops (re-keyed by a reconnect or mode switch, left)
+	// has its stream closed.
+	const imgRef = useRef<HTMLImageElement | null>(null);
+	// On its stream and its /camera/stop: the stop names this page's viewer.
+	const viewerId = useCameraViewerId();
+	const attachImg = useStreamImgRef(imgRef);
+	// No stream until committed: a render React throws away must not open one.
+	const committed = useCommitted();
 	const containerRef = useRef<HTMLDivElement>(null);
 	const reconnectTimerRef = useRef<NodeJS.Timeout | null>(null);
 	const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -210,7 +220,7 @@ export function CameraPage() {
 			document.title = `${printer.name} - Camera`;
 		}
 		return () => {
-			document.title = "3D Printer Platform";
+			document.title = "BeE Printer Farm";
 		};
 	}, [printer]);
 
@@ -219,7 +229,9 @@ export function CameraPage() {
 	const stopSentRef = useRef(false);
 
 	useEffect(() => {
-		const stopUrl = appAssetPath(`/api/v1/printers/${id}/camera/stop`);
+		const stopUrl = appAssetPath(
+			`/api/v1/printers/${id}/camera/stop?viewer=${viewerId}`,
+		);
 		stopSentRef.current = false;
 
 		const sendStopOnce = () => {
@@ -243,20 +255,12 @@ export function CameraPage() {
 
 		window.addEventListener("beforeunload", handleBeforeUnload);
 
-		// Store ref value for cleanup - ref may change by cleanup time
-		const imgElement = imgRef.current;
-
 		return () => {
 			window.removeEventListener("beforeunload", handleBeforeUnload);
-
-			// Clear the image source first to stop the stream
-			if (imgElement) {
-				imgElement.src = "";
-			}
 			// Send stop signal only once
 			sendStopOnce();
 		};
-	}, [id]);
+	}, [id, viewerId]);
 
 	// Auto-hide loading after timeout
 	useEffect(() => {
@@ -440,7 +444,9 @@ export function CameraPage() {
 		attemptReconnect,
 	]);
 
-	const handleStreamError = () => {
+	const handleStreamError = (e: React.SyntheticEvent<HTMLImageElement>) => {
+		// Clearing the src (reconnect, restart, mode switch) fires error with an empty src.
+		if (!e.currentTarget.getAttribute("src")) return;
 		setStreamLoading(false);
 
 		// Only auto-reconnect for live stream mode
@@ -500,10 +506,15 @@ export function CameraPage() {
 			const headers: Record<string, string> = {};
 			const token = getAuthToken();
 			if (token) headers["Authorization"] = `Bearer ${token}`;
-			fetch(appAssetPath(`/api/v1/printers/${id}/camera/stop`), {
-				method: "POST",
-				headers,
-			}).catch(() => {});
+			fetch(
+				appAssetPath(
+					`/api/v1/printers/${id}/camera/stop?viewer=${viewerId}`,
+				),
+				{
+					method: "POST",
+					headers,
+				},
+			).catch(() => {});
 		}
 	};
 
@@ -759,7 +770,7 @@ export function CameraPage() {
 			: streamMode === "stream"
 				? appendToken(
 						appAssetPath(
-							`/api/v1/printers/${id}/camera/stream?fps=${fps}&t=${imageKey}`,
+							`/api/v1/printers/${id}/camera/stream?fps=${fps}&t=${imageKey}&viewer=${viewerId}`,
 						),
 					)
 				: appendToken(
@@ -1016,9 +1027,9 @@ export function CameraPage() {
 						</div>
 					)}
 					<img
-						ref={imgRef}
+						ref={attachImg}
 						key={imageKey}
-						src={currentUrl}
+						src={committed && currentUrl ? currentUrl : undefined}
 						alt={t("camera.cameraStream")}
 						className="max-w-full max-h-full object-contain select-none"
 						style={{

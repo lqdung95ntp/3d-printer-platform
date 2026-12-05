@@ -6,8 +6,9 @@ import os
 import subprocess
 import sys
 from collections.abc import AsyncGenerator
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -36,6 +37,7 @@ from backend.app.services.camera import (
 from backend.app.services.camera_fanout import (
     MjpegBroadcaster,
     get_or_create_broadcaster,
+    get_subscriber_count,
     iter_subscriber,
     shutdown_broadcaster,
 )
@@ -63,6 +65,12 @@ _last_frames: dict[int, bytes] = {}
 
 # Track last frame timestamp for each printer (for stall detection)
 _last_frame_times: dict[int, float] = {}
+
+# A viewer id (a random id per viewer mount, sent with its stream and its
+# /camera/stop): what the frontend generates, and nothing that could forge a log
+# line. Every camera fans out, so the subscriber guard of the stop route
+# decides; the id is accepted for the frontends that send it.
+ViewerId = Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 # Track stream start times for each printer
 _stream_start_times: dict[int, float] = {}
@@ -624,6 +632,7 @@ async def camera_stream(
     fps: int = 10,
     db: AsyncSession = Depends(get_db),
     _: None = RequireCameraStreamTokenIfAuthEnabled,
+    viewer: ViewerId = None,
 ):
     """Stream live video from printer camera as MJPEG.
 
@@ -858,18 +867,37 @@ async def camera_stream(
 async def stop_camera_stream(
     printer_id: int,
     _: User | None = RequirePermissionIfAuthEnabled(Permission.CAMERA_VIEW),
+    viewer: ViewerId = None,
 ):
-    """Stop all active camera streams for a printer.
+    """Stop active camera streams for a printer.
 
     This can be called by the frontend when the camera window is closed.
     Accepts both GET and POST (POST for sendBeacon compatibility).
+
+    With fan-out (#1089), a single broadcaster may serve multiple concurrent
+    viewers (e.g. Cam Wall tile + Camera popup, or two browser tabs). While
+    other subscribers are still attached, skip the force-teardown so closing
+    one view does not cut off the others — the broadcaster's natural 5 s
+    grace-shutdown handles cleanup once the last viewer disconnects.
     """
+    broadcaster_key = f"printer-{printer_id}"
+    remaining_subscribers = get_subscriber_count(broadcaster_key)
+    if remaining_subscribers > 0:
+        logger.debug(
+            "Skipping /camera/stop force-teardown for printer %s (viewer=%s, %d active subscriber(s) on %s)",
+            printer_id,
+            viewer,
+            remaining_subscribers,
+            broadcaster_key,
+        )
+        return {"stopped": 0, "skipped": True}
+
     stopped = 0
 
     # Tear down the fan-out broadcaster first (#1089). This cleanly notifies
     # all subscribed viewers and asks the upstream generator to stop
     # reconnecting before we fall back to forcefully killing the process below.
-    if await shutdown_broadcaster(f"printer-{printer_id}"):
+    if await shutdown_broadcaster(broadcaster_key):
         logger.info("Shut down camera fan-out broadcaster for printer %s", printer_id)
 
     # Stop ffmpeg/RTSP streams

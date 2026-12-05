@@ -90,17 +90,19 @@ export function FilamentMapping({
     setUsingArchiveMapping(true);
   };
 
-  // Fetch printer status
+  // Reuse the live WebSocket-populated ['printerStatus', id] cache
   const { data: printerStatus } = useQuery({
-    queryKey: ['printer-status', printerId],
+    queryKey: ['printerStatus', printerId],
     queryFn: () => api.getPrinterStatus(printerId),
     enabled: !!printerId,
+    staleTime: 30 * 1000,
   });
 
   const { data: assignments } = useQuery({
     queryKey: ['spool-assignments', printerId],
     queryFn: () => api.getAssignments(printerId),
     enabled: !!printerId,
+    staleTime: 30 * 1000,
   });
 
   const { data: settings } = useQuery({
@@ -404,7 +406,7 @@ export function FilamentMapping({
     try {
       await api.refreshPrinterStatus(printerId);
       await new Promise((r) => setTimeout(r, 500));
-      await queryClient.refetchQueries({ queryKey: ['printer-status', printerId] });
+      await queryClient.refetchQueries({ queryKey: ['printerStatus', printerId] });
     } finally {
       setIsRefreshing(false);
     }

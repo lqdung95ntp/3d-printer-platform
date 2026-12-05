@@ -570,6 +570,10 @@ export default {
 			failedToStart: "印刷の開始に失敗しました",
 		},
 		// AMS Drying
+		// H3C AMS 3H
+		ams3h: {
+			dryZone: '乾燥: スロット {{slots}}',
+		},
 		drying: {
 			start: "乾燥開始",
 			stop: "乾燥停止",
@@ -792,6 +796,8 @@ export default {
 			failedScanTimelapse: "タイムラプスのスキャンに失敗しました",
 			failedAttachTimelapse: "タイムラプスの添付に失敗しました",
 			timelapseRemoved: "タイムラプスを削除しました",
+			printerFileFetched: 'プリンターからG-codeを取得しました',
+			printerFileFetchFailed: 'プリンターからG-codeを取得できませんでした',
 			failedRemoveTimelapse: "タイムラプスの削除に失敗しました",
 			timelapseUploaded:
 				"タイムラプスをアップロードしました: {{filename}}",
@@ -907,6 +913,7 @@ export default {
 			slicedFor: "{{model}}用にスライス",
 			uploadedBy: "アップロード者",
 			noPermissionReprint: "再印刷する権限がありません",
+			fetchFromPrinter: '最初にプリンターからG-codeを取得します',
 			noFileForReprint:
 				"3MFファイルがありません — 印刷記録時にプリンターからファイルをダウンロードできませんでした",
 			noPermissionEdit: "プロファイルを編集する権限がありません",
@@ -2357,6 +2364,8 @@ export default {
 		// Archive
 		autoArchivePrints: "印刷を自動アーカイブ",
 		autoArchiveDescription: "印刷完了時に3MFファイルを自動保存",
+		moonrakerArchiveGcode: 'Klipper印刷のG-codeを保存',
+		moonrakerArchiveGcodeDescription: 'Fluidd、Mainsail、スライサーから開始した印刷を、このサイズまでアーカイブにコピーして再印刷できるようにします。0で無効。',
 		saveThumbnailsDescription:
 			"3MFファイルからプレビュー画像を抽出して保存",
 		captureFinishPhotoDescription:

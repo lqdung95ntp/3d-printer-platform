@@ -537,6 +537,10 @@ export default {
       failedToStart: 'Avvio ricerca non riuscito',
     },
     // AMS Drying
+    // H3C AMS 3H
+    ams3h: {
+      dryZone: 'Essiccatore: slot {{slots}}',
+    },
     drying: {
       start: 'Avvia essiccazione',
       stop: 'Ferma essiccazione',
@@ -745,6 +749,8 @@ export default {
       failedScanTimelapse: 'Scansione timelapse non riuscita',
       failedAttachTimelapse: 'Allegato timelapse non riuscito',
       timelapseRemoved: 'Timelapse rimosso',
+      printerFileFetched: 'G-code recuperato dalla stampante',
+      printerFileFetchFailed: 'Impossibile recuperare il G-code dalla stampante',
       failedRemoveTimelapse: 'Impossibile rimuovere il timelapse',
       timelapseUploaded: 'Timelapse caricato: {{filename}}',
       failedUploadTimelapse: 'Impossibile caricare il timelapse',
@@ -856,6 +862,7 @@ export default {
       slicedFor: 'Sliced per {{model}}',
       uploadedBy: 'Caricato da',
       noPermissionReprint: 'Non hai il permesso di ristampare',
+      fetchFromPrinter: 'Il G-code viene prima recuperato dalla stampante',
       noFileForReprint: 'Nessun file 3MF disponibile — il file non è stato scaricato dalla stampante durante la registrazione',
       noPermissionEdit: 'Non hai il permesso di modificare archivi',
       noPermissionDelete: 'Non hai il permesso di eliminare archivi',
@@ -2175,6 +2182,8 @@ export default {
     progressInTitleDescription: 'Mostra la percentuale della stampa attiva e un anello di avanzamento nella scheda del browser.',
     autoArchivePrints: 'Archiviazione automatica stampe',
     autoArchiveDescription: 'Salva automaticamente i file 3MF al completamento delle stampe',
+    moonrakerArchiveGcode: 'Conserva il G-code delle stampe Klipper',
+    moonrakerArchiveGcodeDescription: 'Le stampe avviate da Fluidd, Mainsail o da uno slicer vengono copiate nell\'archivio fino a questa dimensione, per poterle ristampare. 0 lo disattiva.',
     saveThumbnailsDescription: 'Estrai e salva le immagini di anteprima dai file 3MF',
     captureFinishPhotoDescription: 'Scatta una foto dalla fotocamera della stampante al completamento della stampa',
     finishPhotoRestorePlate: 'Solleva il piatto per la foto finale',

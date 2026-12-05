@@ -2437,6 +2437,7 @@ export function QueuePage() {
 	const { data: activeBatches } = useQuery({
 		queryKey: ["batches", "active"],
 		queryFn: () => api.getBatches("active"),
+		staleTime: 30 * 1000,
 	});
 	const activeBatchCount = activeBatches?.length ?? 0;
 
@@ -2451,6 +2452,7 @@ export function QueuePage() {
 	const { data: printers } = useQuery({
 		queryKey: ["printers"],
 		queryFn: () => api.getPrinters(),
+		staleTime: 30 * 1000,
 	});
 
 	const printerMap = useMemo(() => {

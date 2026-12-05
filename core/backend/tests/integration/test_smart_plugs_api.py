@@ -957,3 +957,66 @@ class TestSmartPlugsAPI:
         # Should attempt to send the request (may fail with 503 since URL is not real,
         # but should NOT return 400 "monitor-only")
         assert response.status_code != 400
+
+    # ========================================================================
+    # Batch status & in-memory cache endpoints
+    # ========================================================================
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_batch_smart_plug_statuses_uses_cache(
+        self, async_client: AsyncClient, smart_plug_factory, mock_tasmota_service, db_session
+    ):
+        """Verify GET /smart-plugs/statuses returns all plugs and serves repeat reads from cache."""
+        plug1 = await smart_plug_factory(name="Plug 1", ip_address="192.168.1.201")
+        plug2 = await smart_plug_factory(name="Plug 2", ip_address="192.168.1.202")
+
+        # First call populates cache
+        resp1 = await async_client.get("/api/v1/smart-plugs/statuses")
+        assert resp1.status_code == 200
+        data1 = resp1.json()
+        assert str(plug1.id) in data1
+        assert str(plug2.id) in data1
+        assert data1[str(plug1.id)]["state"] == "ON"
+        assert data1[str(plug1.id)]["energy"]["power"] == 150.5
+
+        calls_after_first = mock_tasmota_service.get_status.call_count
+        assert calls_after_first == 2
+
+        # Second call hits in-memory cache with zero additional device calls
+        resp2 = await async_client.get("/api/v1/smart-plugs/statuses")
+        assert resp2.status_code == 200
+        assert mock_tasmota_service.get_status.call_count == calls_after_first
+
+        # Single-plug status endpoint also hits the warm cache unless force=true
+        resp_single = await async_client.get(f"/api/v1/smart-plugs/{plug1.id}/status")
+        assert resp_single.status_code == 200
+        assert mock_tasmota_service.get_status.call_count == calls_after_first
+
+        resp_forced = await async_client.get(f"/api/v1/smart-plugs/{plug1.id}/status?force=true")
+        assert resp_forced.status_code == 200
+        assert mock_tasmota_service.get_status.call_count == calls_after_first + 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_control_updates_cached_status_immediately(
+        self, async_client: AsyncClient, smart_plug_factory, mock_tasmota_service, db_session
+    ):
+        """Verify turning a plug OFF updates the cached status immediately."""
+        plug = await smart_plug_factory(name="Cache Control Plug", ip_address="192.168.1.203")
+
+        # Warm cache (mock returns ON, 150.5W)
+        resp1 = await async_client.get(f"/api/v1/smart-plugs/{plug.id}/status")
+        assert resp1.status_code == 200
+        assert resp1.json()["state"] == "ON"
+
+        # Turn OFF via control endpoint
+        ctrl = await async_client.post(f"/api/v1/smart-plugs/{plug.id}/control", json={"action": "off"})
+        assert ctrl.status_code == 200
+
+        # Cached status should immediately reflect OFF & 0W
+        resp2 = await async_client.get("/api/v1/smart-plugs/statuses")
+        assert resp2.status_code == 200
+        plug_status = resp2.json()[str(plug.id)]
+        assert plug_status["state"] == "OFF"
+        assert plug_status["energy"]["power"] == 0.0

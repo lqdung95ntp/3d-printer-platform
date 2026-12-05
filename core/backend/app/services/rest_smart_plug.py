@@ -1,5 +1,6 @@
 """Service for controlling smart plugs via generic REST/HTTP API."""
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -79,7 +80,13 @@ class RESTSmartPlugService:
             return None
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            timeout = httpx.Timeout(
+                connect=min(3.0, self.timeout),
+                read=self.timeout,
+                write=min(3.0, self.timeout),
+                pool=min(3.0, self.timeout),
+            )
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 kwargs: dict[str, Any] = {"headers": headers or {}}
                 if body is not None:
                     # Try to detect if body is JSON
@@ -207,11 +214,16 @@ class RESTSmartPlugService:
         power_url = plug.rest_power_url or plug.rest_status_url if plug.rest_power_path else None
         energy_url = plug.rest_energy_url or plug.rest_status_url if plug.rest_energy_path else None
 
-        # Fetch data — deduplicate when both resolve to the same URL
+        # Fetch data concurrently — deduplicate when both resolve to the same URL
+        unique_urls = list({power_url, energy_url} - {None})
         fetched: dict[str, Any] = {}
 
-        for url in {power_url, energy_url} - {None}:
-            fetched[url] = await self._fetch_json(url, headers)
+        if len(unique_urls) == 1:
+            fetched[unique_urls[0]] = await self._fetch_json(unique_urls[0], headers)
+        elif unique_urls:
+            results = await asyncio.gather(*(self._fetch_json(url, headers) for url in unique_urls))
+            for url, data in zip(unique_urls, results, strict=True):
+                fetched[url] = data
 
         # Extract power value
         if plug.rest_power_path and power_url and fetched.get(power_url) is not None:
@@ -256,7 +268,13 @@ class RESTSmartPlugService:
         parsed_headers = self._parse_headers(headers)
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            timeout = httpx.Timeout(
+                connect=min(3.0, self.timeout),
+                read=self.timeout,
+                write=min(3.0, self.timeout),
+                pool=min(3.0, self.timeout),
+            )
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.request(method.upper(), url, headers=parsed_headers)
                 response.raise_for_status()
                 return {"success": True, "error": None}

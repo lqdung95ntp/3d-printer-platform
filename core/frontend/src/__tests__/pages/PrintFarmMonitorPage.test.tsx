@@ -253,9 +253,9 @@ describe('PrintFarmMonitorPage', () => {
     expect(document.body.textContent).not.toContain('Spool A1');
     expect(document.body.textContent).not.toContain('HEALTH OK');
     expect(screen.getByText('Recent Activity')).toBeInTheDocument();
-    expect(document.body.textContent).toContain('PrintBuddy is operational');
+    expect(document.body.textContent).toContain('BeE Printer Farm is operational');
     expect(document.body.textContent).toContain('every 15s');
-    expect(document.body.textContent).toContain('Printbuddy');
+    expect(document.body.textContent).toContain('BeE Printer Farm');
     expect(document.body.textContent).toContain('v2.5.1');
   });
 
@@ -426,6 +426,6 @@ describe('PrintFarmMonitorPage', () => {
     const monitor = heading.closest('main');
     expect(monitor).toHaveAttribute('data-monitor-theme', 'light');
     expect(monitor).toHaveClass('bg-bambu-dark');
-    expect(screen.getByAltText('Printbuddy')).toHaveAttribute('src', '/img/printbuddy_logo_light.png');
+    expect(screen.getByAltText('BeE Printer Farm')).toHaveAttribute('src', '/img/printbuddy_logo_light.png');
   });
 });

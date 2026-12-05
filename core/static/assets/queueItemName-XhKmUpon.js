@@ -1,0 +1,1 @@
+function t(r,e){if(r.archive_name)return r.archive_name;if(r.library_file_name)return r.library_file_name;const n=r.variants??[];if(n.length>0){const a=n[0].filename,i=n.length-1;return i>0&&e?`${a} ${e(i)}`:a}return`File #${r.archive_id??r.library_file_id}`}export{t as q};

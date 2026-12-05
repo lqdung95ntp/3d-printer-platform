@@ -198,7 +198,7 @@ export function StreamOverlayPage() {
 			? `${printer.name} - ${t("streamOverlay.title")}`
 			: t("streamOverlay.title");
 		return () => {
-			document.title = "3D Printer Platform";
+			document.title = "BeE Printer Farm";
 		};
 	}, [printer, t]);
 
@@ -262,7 +262,7 @@ export function StreamOverlayPage() {
 			>
 				<img
 					src={appAssetPath("/img/printbuddy_logo.svg")}
-					alt="Printbuddy"
+					alt="BeE Printer Farm"
 					className={`${sizes.logoHeight} object-contain drop-shadow-lg hover:scale-105 transition-transform`}
 				/>
 			</a>

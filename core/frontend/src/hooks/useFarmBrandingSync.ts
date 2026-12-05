@@ -17,7 +17,7 @@ export function useFarmBrandingSync() {
 	useEffect(() => {
 		if (typeof document === "undefined") return;
 
-		const defaultTitle = "3D Printer Platform";
+		const defaultTitle = "BeE Printer Farm";
 		const effectiveTitle = farmName || defaultTitle;
 
 		// 1. Sync title if not actively showing print progress

@@ -586,6 +586,10 @@ export default {
 			failedToStart: "Error al iniciar la detección",
 		},
 		// AMS Drying
+		// H3C AMS 3H
+		ams3h: {
+			dryZone: 'Secador: ranuras {{slots}}',
+		},
 		drying: {
 			start: "Iniciar secado",
 			stop: "Detener secado",
@@ -811,6 +815,8 @@ export default {
 			failedScanTimelapse: "Error al buscar el time-lapse",
 			failedAttachTimelapse: "Error al adjuntar el time-lapse",
 			timelapseRemoved: "Time-lapse eliminado",
+			printerFileFetched: 'G-code obtenido de la impresora',
+			printerFileFetchFailed: 'No se pudo obtener el G-code de la impresora',
 			failedRemoveTimelapse: "Error al eliminar el time-lapse",
 			timelapseUploaded: "Time-lapse subido: {{filename}}",
 			failedUploadTimelapse: "Error al subir el time-lapse",
@@ -926,6 +932,7 @@ export default {
 			slicedFor: "Laminado para {{model}}",
 			uploadedBy: "Subido por",
 			noPermissionReprint: "No tiene permiso para reimprimir",
+			fetchFromPrinter: 'Primero se obtiene el G-code de la impresora',
 			noFileForReprint:
 				"No hay archivo 3MF disponible — no se pudo descargar el archivo de la impresora cuando se registró la impresión",
 			noPermissionEdit: "No tiene permiso para editar archivos",
@@ -2439,6 +2446,8 @@ export default {
 		autoArchivePrints: "Archivar impresiones automáticamente",
 		autoArchiveDescription:
 			"Guardar automáticamente los archivos 3MF cuando se completan las impresiones",
+		moonrakerArchiveGcode: 'Conservar el G-code de impresiones Klipper',
+		moonrakerArchiveGcodeDescription: 'Las impresiones iniciadas desde Fluidd, Mainsail o un laminador se copian al archivo hasta este tamaño para poder reimprimirlas. 0 lo desactiva.',
 		saveThumbnailsDescription:
 			"Extraer y guardar imágenes de vista previa de los archivos 3MF",
 		captureFinishPhotoDescription:

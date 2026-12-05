@@ -109,7 +109,7 @@ function InlineMappingEditor({
     try {
       await api.refreshPrinterStatus(printerResult.printerId);
       await new Promise((r) => setTimeout(r, 500));
-      await queryClient.refetchQueries({ queryKey: ['printer-status', printerResult.printerId] });
+      await queryClient.refetchQueries({ queryKey: ['printerStatus', printerResult.printerId] });
     } finally {
       setIsRefreshing(false);
     }
@@ -746,12 +746,12 @@ export function PrinterSelector({
     return sortPrintersDefault(list);
   }, [printers, showInactive]);
 
-  // Fetch printer statuses to determine busy/idle state
+  // Reuse the live WebSocket-populated ['printerStatus', id] cache
   const statusQueries = useQueries({
     queries: activePrinters.map((printer) => ({
       queryKey: ['printerStatus', printer.id],
       queryFn: () => api.getPrinterStatus(printer.id),
-      staleTime: 5000,
+      staleTime: 30 * 1000,
     })),
   });
 

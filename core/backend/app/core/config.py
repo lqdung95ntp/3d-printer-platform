@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings
 
 # Application version - single source of truth
-APP_VERSION = "1.8.5"
+APP_VERSION = "1.9.0"
 GITHUB_REPO = os.environ.get("BEE_GITHUB_REPO", os.environ.get("GITHUB_REPO", "lqdung95ntp/3d-printer-platform"))
 
 # App directory - where the application is installed (for static files)

@@ -75,6 +75,7 @@ from backend.app.api.routes import (
 )
 from backend.app.api.routes.maintenance import _get_printer_maintenance_internal, ensure_default_types
 from backend.app.api.routes.support import init_debug_logging
+from backend.app.core.compression import CachedStaticFiles, SelectiveGZipMiddleware
 from backend.app.core.config import APP_VERSION, settings as app_settings
 from backend.app.core.database import async_session, engine, init_db
 from backend.app.core.websocket import ws_manager
@@ -110,6 +111,7 @@ from backend.app.services.printer_manager import (
     parse_plate_id,
     printer_manager,
     printer_state_to_dict,
+    run_client_call,
 )
 from backend.app.services.smart_plug_manager import smart_plug_manager
 from backend.app.services.spool_assignment_notifications import (
@@ -138,7 +140,7 @@ def _start_error_server(missing_packages: list):
     html = f"""<!DOCTYPE html>
 <html>
 <head>
-    <title>3D Printer Platform - Setup Required</title>
+    <title>BeE Printer Farm - Setup Required</title>
     <style>
         body {{
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -1038,9 +1040,133 @@ def _refresh_file_metadata_for_archive(printer_id: int, printer, data: dict, log
     return {}
 
 
+MOONRAKER_ARCHIVE_GCODE_DEFAULT_MB = 200
+
+
+async def _moonraker_archive_gcode_limit_bytes() -> int:
+    """Size limit for copying a Moonraker print's G-code into its archive (0 = off)."""
+    from backend.app.api.routes.settings import get_setting
+
+    async with async_session() as db:
+        raw = await get_setting(db, "moonraker_archive_gcode_max_mb")
+    try:
+        limit_mb = int(float(raw)) if raw not in (None, "") else MOONRAKER_ARCHIVE_GCODE_DEFAULT_MB
+    except (TypeError, ValueError):
+        limit_mb = MOONRAKER_ARCHIVE_GCODE_DEFAULT_MB
+    return max(limit_mb, 0) * 1024 * 1024
+
+
+async def fetch_moonraker_gcode_into_archive(
+    printer_id: int,
+    archive_id: int,
+    remote_filename: str | None,
+    logger,
+    *,
+    on_demand: bool = False,
+) -> tuple[bool, str]:
+    """Copy a Klipper print's G-code from Moonraker into its fileless archive.
+
+    Prints started from Fluidd, Mainsail, a printer touchscreen or a slicer
+    upload only get a fileless archive, so they could not be reprinted. The
+    file is streamed from Moonraker into the archive's own folder, and
+    ``file_path`` is set so Reprint and Add to queue work.
+
+    Runs automatically at print start and again at print end, and
+    ``on_demand`` when a user reprints a fileless archive (then the
+    "Keep G-code" setting being off does not block the copy; the default
+    size limit still applies).
+
+    Returns ``(copied, reason)``; ``reason`` is one of ``copied``,
+    ``has_file``, ``disabled``, ``no_archive``, ``not_gcode``,
+    ``not_connected``, ``unsupported``, ``not_on_printer`` or ``error``.
+    """
+    from pathlib import Path
+
+    from backend.app.models.archive import PrintArchive
+    from backend.app.services.archive import ArchiveService, resolve_archive_dir
+
+    try:
+        limit = await _moonraker_archive_gcode_limit_bytes()
+        if limit <= 0:
+            if not on_demand:
+                return False, "disabled"
+            limit = MOONRAKER_ARCHIVE_GCODE_DEFAULT_MB * 1024 * 1024
+
+        async with async_session() as db:
+            archive = await db.get(PrintArchive, archive_id)
+            if archive is None:
+                return False, "no_archive"
+            if archive.file_path:
+                return False, "has_file"
+            remote = str(remote_filename or archive.filename or "").replace("\\", "/").strip().lstrip("/")
+            name = Path(remote).name
+            if not name.lower().endswith((".gcode", ".bgcode")):
+                logger.info("[MOONRAKER] Not copying %r into archive %s: not a G-code file", remote, archive_id)
+                return False, "not_gcode"
+            client = printer_manager.get_client(printer_id)
+            if client is None:
+                logger.warning(
+                    "[MOONRAKER] Cannot copy %s into archive %s: printer %s has no client",
+                    remote,
+                    archive_id,
+                    printer_id,
+                )
+                return False, "not_connected"
+            download = getattr(client, "download_file_to", None)
+            if not callable(download):
+                return False, "unsupported"
+            dest = resolve_archive_dir(archive) / name
+            # End the read transaction before the (possibly long) download so
+            # the session does not hold a stale SQLite snapshot meanwhile.
+            await db.commit()
+
+        size = await asyncio.to_thread(download, remote, dest, max_bytes=limit)
+        if not size:
+            logger.warning(
+                "[MOONRAKER] G-code %s not copied into archive %s (not on printer %s or over %s MB)",
+                remote,
+                archive_id,
+                printer_id,
+                limit // (1024 * 1024),
+            )
+            return False, "not_on_printer"
+
+        content_hash = await asyncio.to_thread(ArchiveService.compute_file_hash, dest)
+        async with async_session() as db:
+            # The archive may have been deleted or changed during the download.
+            archive = await db.get(PrintArchive, archive_id)
+            if archive is None or archive.file_path:
+                await asyncio.to_thread(dest.unlink, missing_ok=True)
+                return False, "no_archive" if archive is None else "has_file"
+            archive.file_path = str(dest.relative_to(app_settings.base_dir))
+            archive.file_size = size
+            archive.content_hash = content_hash
+            extra = dict(archive.extra_data or {})
+            extra["gcode_source"] = "moonraker"
+            archive.extra_data = extra
+            await db.commit()
+        logger.info("[MOONRAKER] Copied %s into archive %s (%s bytes)", remote, archive_id, size)
+        return True, "copied"
+    except Exception as exc:  # noqa: BLE001 - optional copy; the archive stays fileless
+        logger.warning(
+            "[MOONRAKER] Could not copy %s into archive %s: %s", remote_filename, archive_id, exc, exc_info=True
+        )
+        return False, "error"
+
+
+async def _attach_moonraker_gcode(printer_id: int, archive_id: int, remote_filename: str, logger) -> bool:
+    """Best-effort automatic copy (print start / print end); see fetch_moonraker_gcode_into_archive."""
+    copied, _reason = await fetch_moonraker_gcode_into_archive(printer_id, archive_id, remote_filename, logger)
+    return copied
+
+
 async def _apply_file_metadata_to_archive(db, printer_id: int, printer, archive, data: dict, logger) -> bool:
     """Populate a no-3MF fallback archive from provider metadata when needed."""
-    if not archive or archive.file_path or archive.filament_used_grams:
+    if not archive or archive.filament_used_grams:
+        return False
+    # A G-code copied from Moonraker (see _attach_moonraker_gcode) still leaves
+    # the archive's details to the provider metadata.
+    if archive.file_path and not (archive.extra_data or {}).get("no_3mf_available"):
         return False
     metadata = _refresh_file_metadata_for_archive(printer_id, printer, data, logger)
     if not metadata:
@@ -3060,7 +3186,7 @@ async def on_print_start(printer_id: int, data: dict):
                         light_was_off = not client.state.chamber_light
                         if light_was_off:
                             logger.info("[PLATE CHECK] Turning on chamber light for printer %s", printer_id)
-                            client.set_chamber_light(True)
+                            await run_client_call(client, client.set_chamber_light, True)
 
                     # Wait for homing movement and camera auto-exposure stabilization
                     await asyncio.sleep(5.0)
@@ -3100,7 +3226,7 @@ async def on_print_start(printer_id: int, data: dict):
                     # Restore chamber light to original state
                     if light_was_off and client:
                         logger.info("[PLATE CHECK] Restoring chamber light to off for printer %s", printer_id)
-                        client.set_chamber_light(False)
+                        await run_client_call(client, client.set_chamber_light, False)
 
                     has_pei = getattr(plate_result, "has_pei", None)
                     if has_pei is None:
@@ -3113,7 +3239,7 @@ async def on_print_start(printer_id: int, data: dict):
                             f"Confidence: {plate_result.confidence:.0%}, Score: {plate_result.difference_percent:.2f}. Pausing print!"
                         )
                         if client:
-                            client.pause_print()
+                            await run_client_call(client, client.pause_print)
                             logger.info("[PLATE CHECK] Print paused for printer %s due to missing PEI plate", printer_id)
 
                         # Send notification about missing PEI plate
@@ -3858,6 +3984,9 @@ async def on_print_start(printer_id: int, data: dict):
                 await db.refresh(fallback_archive)
 
                 logger.info("Created fallback archive %s for %s (no 3MF available)", fallback_archive.id, print_name)
+
+                if printer.provider in {"klipper", "mainsail", "fluidd"} and filename:
+                    asyncio.create_task(_attach_moonraker_gcode(printer_id, fallback_archive.id, filename, logger))
 
                 if printer.provider == "prusalink" and not fallback_archive.filament_used_grams:
                     asyncio.create_task(
@@ -4785,6 +4914,13 @@ async def on_print_complete(printer_id: int, data: dict):
                     updated = await _apply_file_metadata_to_archive(db, printer_id, printer, archive, data, logger)
                     if updated:
                         await db.commit()
+                    # The copy at print start may have failed (printer busy,
+                    # network hiccup, backend restarted mid-print): try once
+                    # more while the file is surely still on the printer.
+                    if printer.provider in {"klipper", "mainsail", "fluidd"} and not archive.file_path:
+                        asyncio.create_task(
+                            _attach_moonraker_gcode(printer_id, archive.id, archive.filename or filename, logger)
+                        )
         except Exception as e:
             logger.debug("[FILE-META] Late archive metadata enrichment failed for printer %s: %s", printer_id, e)
 
@@ -7340,23 +7476,38 @@ app.include_router(virtual_printers.router, prefix=app_settings.api_prefix)
 app.include_router(drying.router, prefix=app_settings.api_prefix)
 
 
+# Selective GZip compression for JS/CSS/HTML/JSON responses (never touches
+# live MJPEG camera streams, SSE, or already-compressed binary files).
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=500, compresslevel=5)
+
+
 # Serve static files (React build)
 if app_settings.static_dir.exists() and any(app_settings.static_dir.iterdir()):
+    # Vite content-hashes every filename under /assets -> safe to cache forever.
     app.mount(
         "/assets",
-        StaticFiles(directory=app_settings.static_dir / "assets"),
+        CachedStaticFiles(
+            directory=app_settings.static_dir / "assets",
+            cache_control="public, max-age=31536000, immutable",
+        ),
         name="assets",
     )
     if (app_settings.static_dir / "img").exists():
         app.mount(
             "/img",
-            StaticFiles(directory=app_settings.static_dir / "img"),
+            CachedStaticFiles(
+                directory=app_settings.static_dir / "img",
+                cache_control="public, max-age=86400",
+            ),
             name="img",
         )
     if (app_settings.static_dir / "icons").exists():
         app.mount(
             "/icons",
-            StaticFiles(directory=app_settings.static_dir / "icons"),
+            CachedStaticFiles(
+                directory=app_settings.static_dir / "icons",
+                cache_control="public, max-age=86400",
+            ),
             name="icons",
         )
     # Self-hosted Inter woff2 files (#1460). Without this mount /fonts/*.woff2
@@ -7366,7 +7517,10 @@ if app_settings.static_dir.exists() and any(app_settings.static_dir.iterdir()):
     if (app_settings.static_dir / "fonts").exists():
         app.mount(
             "/fonts",
-            StaticFiles(directory=app_settings.static_dir / "fonts"),
+            CachedStaticFiles(
+                directory=app_settings.static_dir / "fonts",
+                cache_control="public, max-age=31536000, immutable",
+            ),
             name="fonts",
         )
 

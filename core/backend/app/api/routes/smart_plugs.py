@@ -1,5 +1,6 @@
 """API routes for smart plug management."""
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -37,6 +38,7 @@ from backend.app.services.mqtt_smart_plug import subscribe_plug_to_mqtt
 from backend.app.services.notification_service import notification_service
 from backend.app.services.printer_manager import printer_manager
 from backend.app.services.rest_smart_plug import rest_smart_plug_service
+from backend.app.services.smart_plug_manager import DB_STATE_SYNC_INTERVAL, smart_plug_manager
 from backend.app.services.tasmota import tasmota_service
 
 logger = logging.getLogger(__name__)
@@ -123,6 +125,9 @@ async def create_smart_plug(
     await db.commit()
     await db.refresh(plug)
 
+    # Clear any stale cached status (e.g. if an ID was reused) and warm cache
+    smart_plug_manager.invalidate_status_cache(plug.id)
+
     # Subscribe MQTT plugs to their topics
     if plug.plug_type == "mqtt":
         topics = subscribe_plug_to_mqtt(mqtt_relay.smart_plug_service, plug)
@@ -133,6 +138,129 @@ async def create_smart_plug(
     else:
         logger.info("Created Tasmota plug '%s' at %s", plug.name, plug.ip_address)
     return plug
+
+
+def _build_mqtt_plug_status(plug_id: int) -> SmartPlugStatus:
+    """Build SmartPlugStatus from the in-memory MQTT smart plug cache."""
+    data = mqtt_relay.smart_plug_service.get_plug_data(plug_id)
+    is_reachable = mqtt_relay.smart_plug_service.is_reachable(plug_id)
+    if not data:
+        return SmartPlugStatus(state=None, reachable=False, device_name=None, energy=None)
+
+    energy_data = None
+    if data.power is not None or data.energy is not None:
+        energy_data = SmartPlugEnergy(power=data.power, today=data.energy)
+    return SmartPlugStatus(
+        state=data.state,
+        reachable=is_reachable,
+        device_name=None,
+        energy=energy_data,
+    )
+
+
+def _should_sync_plug_db_state(plug: SmartPlug, new_state: str | None) -> bool:
+    """Avoid committing to SQLite on every status poll unless state changed or last_checked is stale."""
+    if plug.last_state != new_state:
+        return True
+    if plug.last_checked is None:
+        return True
+    last_checked = plug.last_checked
+    if last_checked.tzinfo is None:
+        last_checked = last_checked.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - last_checked).total_seconds() >= DB_STATE_SYNC_INTERVAL
+
+
+@router.get("/statuses", response_model=dict[int, SmartPlugStatus])
+async def get_all_plug_statuses(
+    db: AsyncSession = Depends(get_db),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.SMART_PLUGS_READ),
+):
+    """Get cached status and energy data for all smart plugs in a single request.
+
+    Serves directly from the in-memory status cache populated by the background
+    poller so page refreshes render power state and wattage immediately without
+    per-card network waterfalls or blocking on offline devices.
+    """
+    result = await db.execute(select(SmartPlug).order_by(SmartPlug.id))
+    plugs = list(result.scalars().all())
+    if not plugs:
+        return {}
+
+    statuses: dict[int, SmartPlugStatus] = {}
+    uncached_plugs: list[SmartPlug] = []
+
+    for plug in plugs:
+        if plug.plug_type == "mqtt":
+            statuses[plug.id] = _build_mqtt_plug_status(plug.id)
+            continue
+
+        cached = smart_plug_manager.get_cached_status(plug)
+        if cached is not None:
+            statuses[plug.id] = SmartPlugStatus(**cached)
+        elif plug.enabled:
+            uncached_plugs.append(plug)
+        else:
+            statuses[plug.id] = SmartPlugStatus(
+                state=plug.last_state,
+                reachable=False,
+                device_name=None,
+                energy=None,
+            )
+
+    if uncached_plugs:
+        # Configure Home Assistant once if any uncached plug uses HA
+        if any(p.plug_type == "homeassistant" for p in uncached_plugs):
+            from backend.app.api.routes.settings import get_homeassistant_settings
+
+            ha_settings = await get_homeassistant_settings(db)
+            homeassistant_service.configure(ha_settings["ha_url"], ha_settings["ha_token"])
+
+        # Detach ORM instances before concurrent I/O so tasks never touch the request DB session
+        db.expunge_all()
+
+        async def _poll_uncached(plug: SmartPlug) -> None:
+            try:
+                if plug.plug_type == "homeassistant":
+                    service = homeassistant_service
+                elif plug.plug_type == "rest":
+                    service = rest_smart_plug_service
+                else:
+                    service = tasmota_service
+
+                status = await service.get_status(plug)
+                energy_dict = None
+                if status.get("reachable"):
+                    energy = await service.get_energy(plug)
+                    if energy:
+                        energy_dict = energy
+                status_obj = SmartPlugStatus(
+                    state=status.get("state"),
+                    reachable=bool(status.get("reachable")),
+                    device_name=status.get("device_name"),
+                    energy=SmartPlugEnergy(**energy_dict) if energy_dict else None,
+                )
+                smart_plug_manager.set_cached_status(plug, status_obj.model_dump())
+            except Exception as e:
+                logger.debug("Cold-cache poll failed for plug %s: %s", plug.id, e)
+
+        # Wait briefly so fast LAN plugs populate immediately, while offline/slow
+        # plugs finish in the background instead of stalling the whole page load.
+        tasks = [asyncio.create_task(_poll_uncached(p)) for p in uncached_plugs]
+        await asyncio.wait(tasks, timeout=1.5)
+
+        for plug in uncached_plugs:
+            cached = smart_plug_manager.get_cached_status(plug)
+            if cached is not None:
+                statuses[plug.id] = SmartPlugStatus(**cached)
+            else:
+                statuses[plug.id] = SmartPlugStatus(
+                    state=plug.last_state,
+                    reachable=False,
+                    device_name=None,
+                    energy=None,
+                )
+
+    return statuses
 
 
 @router.get("/by-printer/{printer_id}", response_model=SmartPlugResponse | None)
@@ -489,6 +617,7 @@ async def update_smart_plug(
             # create route) — keeps all three paths in lock-step.
             subscribe_plug_to_mqtt(mqtt_relay.smart_plug_service, plug)
 
+    smart_plug_manager.invalidate_status_cache(plug.id)
     logger.info("Updated smart plug '%s'", plug.name)
     return plug
 
@@ -512,6 +641,7 @@ async def delete_smart_plug(
     if plug_type == "mqtt":
         mqtt_relay.smart_plug_service.unsubscribe(plug_id)
 
+    smart_plug_manager.invalidate_status_cache(plug_id)
     await db.delete(plug)
     await db.commit()
 
@@ -588,6 +718,11 @@ async def control_smart_plug(
     plug.last_checked = datetime.now(timezone.utc)
     await db.commit()
 
+    # Keep in-memory status cache immediately in sync after control action,
+    # then schedule a quick background refresh to pick up updated wattage.
+    smart_plug_manager.update_cached_state(plug, expected_state)
+    smart_plug_manager.schedule_status_refresh(plug.id, delay=1.0)
+
     # Trigger associated scripts if this is a main (non-script) plug
     is_main_plug = not (
         plug.plug_type == "homeassistant" and plug.ha_entity_id and plug.ha_entity_id.startswith("script.")
@@ -654,23 +789,29 @@ async def trigger_associated_scripts(printer_id: int, plug_state: str, db: Async
 @router.get("/{plug_id}/status", response_model=SmartPlugStatus)
 async def get_plug_status(
     plug_id: int,
+    force: bool = False,
     db: AsyncSession = Depends(get_db),
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SMART_PLUGS_READ),
 ):
-    """Get current plug status from device including energy data."""
+    """Get current plug status from device including energy data.
+
+    Serves from the background-refreshed in-memory cache by default so repeated
+    UI polls and page refreshes return immediately. Pass ``force=true`` to
+    bypass the cache and query the device live.
+    """
     result = await db.execute(select(SmartPlug).where(SmartPlug.id == plug_id))
     plug = result.scalar_one_or_none()
     if not plug:
         raise HTTPException(404, "Smart plug not found")
 
-    # Handle MQTT plugs - get data from subscription service
+    # Handle MQTT plugs - get data from subscription service (already in-memory)
     if plug.plug_type == "mqtt":
         data = mqtt_relay.smart_plug_service.get_plug_data(plug_id)
         is_reachable = mqtt_relay.smart_plug_service.is_reachable(plug_id)
 
         if data:
-            # Update last state in database
-            if is_reachable and data.state:
+            # Update last state in database only when changed or stale
+            if is_reachable and data.state and _should_sync_plug_db_state(plug, data.state):
                 plug.last_state = data.state
                 plug.last_checked = datetime.now(timezone.utc)
                 await db.commit()
@@ -700,12 +841,18 @@ async def get_plug_status(
             energy=None,
         )
 
-    # Handle Tasmota/HomeAssistant plugs
+    # Return fresh cached status immediately unless a live refresh was requested
+    if not force:
+        cached = smart_plug_manager.get_cached_status(plug)
+        if cached is not None:
+            return SmartPlugStatus(**cached)
+
+    # Handle Tasmota/HomeAssistant/REST plugs (cache miss or forced refresh)
     service = await _get_service_for_plug(plug, db)
     status = await service.get_status(plug)
 
-    # Update last state in database
-    if status["reachable"]:
+    # Update last state in database only when changed or stale
+    if status["reachable"] and _should_sync_plug_db_state(plug, status["state"]):
         plug.last_state = status["state"]
         plug.last_checked = datetime.now(timezone.utc)
         await db.commit()
@@ -720,12 +867,14 @@ async def get_plug_status(
             # Check power alerts
             await check_power_alerts(plug, energy.get("power"), db)
 
-    return SmartPlugStatus(
+    response_status = SmartPlugStatus(
         state=status["state"],
         reachable=status["reachable"],
         device_name=status.get("device_name"),
         energy=energy_data,
     )
+    smart_plug_manager.set_cached_status(plug, response_status.model_dump())
+    return response_status
 
 
 async def check_power_alerts(plug: SmartPlug, current_power: float | None, db: AsyncSession):

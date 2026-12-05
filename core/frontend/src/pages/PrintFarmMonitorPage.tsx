@@ -1120,8 +1120,8 @@ export function PrintFarmMonitorPage() {
 						>
 							<img
 								src={appAssetPath(farmAvatar || theme.logoPath)}
-								alt={farmName || "3D Printer Platform"}
-								className="h-12 w-auto max-w-[140px] rounded-lg object-contain"
+								alt={farmName || "BeE Printer Farm"}
+								className="h-12 w-auto max-w-[200px] rounded-lg object-contain"
 								onError={(e) => {
 									e.currentTarget.onerror = null;
 									e.currentTarget.src = appAssetPath(
@@ -1326,12 +1326,12 @@ export function PrintFarmMonitorPage() {
 					</div>
 					<div className="flex items-center gap-3 text-emerald-300">
 						<CheckCircle2 className="h-6 w-6" />{" "}
-						{farmName || "3D Printer Platform"} is operational
+						{farmName || "BeE Printer Farm"} is operational
 					</div>
 					<div className="flex flex-wrap items-center gap-6">
 						<span className="flex items-center gap-2">
-							<Server className="h-5 w-5" /> 3D Printer
-							Platform&nbsp;{" "}
+							<Server className="h-5 w-5" /> BeE Printer
+							Farm&nbsp;{" "}
 							{(version?.display_version ?? version?.version)
 								? `v${version?.display_version ?? version?.version}`
 								: ""}

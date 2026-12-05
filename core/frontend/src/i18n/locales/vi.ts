@@ -605,6 +605,10 @@ export default {
 			failedToStart: "Không thể bắt đầu khám phá",
 		},
 		// AMS Drying
+		// H3C AMS 3H
+		ams3h: {
+			dryZone: 'Vùng sấy: khay {{slots}}',
+		},
 		drying: {
 			start: "Bắt đầu sấy",
 			stop: "Dừng sấy",
@@ -897,6 +901,8 @@ export default {
 			failedScanTimelapse: "Không quét được timelapse",
 			failedAttachTimelapse: "Không thể đính kèm timelapse",
 			timelapseRemoved: "Đã xóa thời gian trôi đi",
+			printerFileFetched: 'Đã tải G-code từ máy in',
+			printerFileFetchFailed: 'Không thể tải G-code từ máy in',
 			failedRemoveTimelapse: "Không thể xóa timelapse",
 			timelapseUploaded: "Tua nhanh thời gian đã tải lên: {{filename}}",
 			failedUploadTimelapse: "Không thể tải lên timelapse",
@@ -1011,6 +1017,7 @@ export default {
 			slicedFor: "Đã cắt cho {{model}}",
 			uploadedBy: "Tải lên bởi",
 			noPermissionReprint: "Bạn không có quyền in lại",
+			fetchFromPrinter: 'Hệ thống sẽ tải G-code từ máy in trước',
 			noFileForReprint:
 				"Không có sẵn tệp 3MF - không thể tải xuống tệp từ máy in khi bản in được ghi",
 			noPermissionEdit: "Bạn không có quyền chỉnh sửa lưu trữ",
@@ -2628,6 +2635,8 @@ export default {
 		// Archive
 		autoArchivePrints: "Tự động lưu trữ bản in",
 		autoArchiveDescription: "Tự động lưu file 3MF khi in xong",
+		moonrakerArchiveGcode: 'Lưu G-code của bản in Klipper',
+		moonrakerArchiveGcodeDescription: 'Các bản in khởi chạy từ Fluidd, Mainsail hoặc phần mềm cắt lớp sẽ được sao chép vào kho lưu trữ đến giới hạn dung lượng này để bạn có thể in lại. Đặt 0 để tắt.',
 		saveThumbnailsDescription:
 			"Trích xuất và lưu hình ảnh xem trước từ tệp 3MF",
 		captureFinishPhotoDescription: "Chụp ảnh từ camera máy in khi in xong",

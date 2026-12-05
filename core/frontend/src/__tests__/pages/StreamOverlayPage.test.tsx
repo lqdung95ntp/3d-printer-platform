@@ -111,7 +111,7 @@ describe('StreamOverlayPage', () => {
       renderOverlayPage(1);
 
       await waitFor(() => {
-        expect(screen.getByAltText('Printbuddy')).toBeInTheDocument();
+        expect(screen.getByAltText('BeE Printer Farm')).toBeInTheDocument();
       });
     });
 
@@ -119,7 +119,7 @@ describe('StreamOverlayPage', () => {
       renderOverlayPage(1);
 
       await waitFor(() => {
-        const logo = screen.getByAltText('Printbuddy');
+        const logo = screen.getByAltText('BeE Printer Farm');
         const link = logo.closest('a');
         expect(link).toHaveAttribute('href', 'https://github.com/vmhomelab/Printbuddy');
       });
@@ -185,7 +185,7 @@ describe('StreamOverlayPage', () => {
 
       await waitFor(() => {
         // Just verify it renders without error
-        expect(screen.getByAltText('Printbuddy')).toBeInTheDocument();
+        expect(screen.getByAltText('BeE Printer Farm')).toBeInTheDocument();
       });
     });
 

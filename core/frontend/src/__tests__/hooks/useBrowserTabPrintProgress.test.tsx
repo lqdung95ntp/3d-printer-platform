@@ -9,7 +9,7 @@ function Harness() {
 
 describe("useBrowserTabPrintProgress", () => {
 	afterEach(() => {
-		document.title = "3D Printer Platform";
+		document.title = "BeE Printer Farm";
 	});
 
 	it("shows the live print progress in the browser tab title", () => {
@@ -30,7 +30,7 @@ describe("useBrowserTabPrintProgress", () => {
 			);
 		});
 
-		expect(document.title).toBe("42% · 3D Printer Platform");
+		expect(document.title).toBe("42% · BeE Printer Farm");
 	});
 
 	it("selects the active print finishing soonest when multiple printers are running", () => {
@@ -63,11 +63,11 @@ describe("useBrowserTabPrintProgress", () => {
 			);
 		});
 
-		expect(document.title).toBe("35% · 3D Printer Platform");
+		expect(document.title).toBe("35% · BeE Printer Farm");
 	});
 
 	it("resets the title when no printer is actively printing", () => {
-		document.title = "42% · 3D Printer Platform";
+		document.title = "42% · BeE Printer Farm";
 		render(<Harness />);
 
 		act(() => {
@@ -85,7 +85,7 @@ describe("useBrowserTabPrintProgress", () => {
 			);
 		});
 
-		expect(document.title).toBe("3D Printer Platform");
+		expect(document.title).toBe("BeE Printer Farm");
 	});
 
 	it("uses custom base title when provided", () => {

@@ -11,7 +11,7 @@ describe('SetupPage', () => {
   it('uses the full Printbuddy app icon in the setup branding', () => {
     render(<SetupPage />);
 
-    const icon = screen.getByAltText('Printbuddy app icon') as HTMLImageElement;
+    const icon = screen.getByAltText('BeE Printer Farm app icon') as HTMLImageElement;
     expect(icon).toBeInTheDocument();
     expect(icon.getAttribute('src')).toContain('/img/printbuddy_icon.png');
     expect(icon).not.toHaveAttribute('src', expect.stringContaining('printbuddy_logo.svg'));
@@ -20,8 +20,8 @@ describe('SetupPage', () => {
   it('renders customized branding and titles', () => {
     render(<SetupPage />);
 
-    expect(screen.getByText('3D Printer')).toBeInTheDocument();
-    expect(screen.getByText('Platform')).toBeInTheDocument();
+    expect(screen.getByText('BeE')).toBeInTheDocument();
+    expect(screen.getByText('Printer Farm')).toBeInTheDocument();
     expect(screen.getByText('Farm Setup')).toBeInTheDocument();
     expect(screen.getByText('Configure authentication for your printers instance')).toBeInTheDocument();
     expect(screen.getByText(/Powered by/i)).toBeInTheDocument();

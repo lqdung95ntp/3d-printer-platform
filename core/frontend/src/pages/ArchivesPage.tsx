@@ -160,9 +160,57 @@ async function openInSlicerWithToken(
 	}
 }
 
+const MOONRAKER_PROVIDERS = new Set(["klipper", "mainsail", "fluidd"]);
+
+/**
+ * Archives of Klipper prints started outside the platform can be fileless when
+ * the automatic G-code copy failed. As long as the file is still on the
+ * printer it is fetched on demand before the print dialog opens.
+ */
+function useArchivePrintFile(
+	archive: Archive,
+	printerProvider: string | undefined,
+	t: TFunction,
+) {
+	const queryClient = useQueryClient();
+	const { showToast } = useToast();
+	const [fetching, setFetching] = useState(false);
+	const canFetch =
+		!archive.file_path &&
+		!!printerProvider &&
+		MOONRAKER_PROVIDERS.has(printerProvider) &&
+		/\.b?gcode$/i.test(archive.filename || "");
+	const hasPrintFile = !!archive.file_path || canFetch;
+
+	const withPrintFile = async (open: () => void) => {
+		if (archive.file_path || !canFetch) {
+			open();
+			return;
+		}
+		setFetching(true);
+		try {
+			await api.fetchArchivePrinterFile(archive.id);
+			await queryClient.invalidateQueries({ queryKey: ["archives"] });
+			showToast(t("archives.toast.printerFileFetched"), "success");
+			open();
+		} catch (error) {
+			showToast(
+				(error as Error).message ||
+					t("archives.toast.printerFileFetchFailed"),
+				"error",
+			);
+		} finally {
+			setFetching(false);
+		}
+	};
+
+	return { hasPrintFile, canFetch, fetching, withPrintFile };
+}
+
 function ArchiveCard({
 	archive,
 	printerName,
+	printerProvider,
 	isSelected,
 	onSelect,
 	selectionMode,
@@ -177,6 +225,7 @@ function ArchiveCard({
 }: {
 	archive: Archive;
 	printerName: string;
+	printerProvider?: string;
 	isSelected: boolean;
 	onSelect: (id: number) => void;
 	selectionMode: boolean;
@@ -195,6 +244,7 @@ function ArchiveCard({
 	}
 
 	const queryClient = useQueryClient();
+	const printFile = useArchivePrintFile(archive, printerProvider, t);
 	const { showToast } = useToast();
 	const { hasPermission, canModify } = useAuth();
 	const isMobile = useIsMobile();
@@ -488,16 +538,21 @@ function ArchiveCard({
 					{
 						label: t("common.print"),
 						icon: <Printer className="w-4 h-4" />,
-						onClick: () => setShowReprint(true),
+						onClick: () => {
+							void printFile.withPrintFile(() =>
+								setShowReprint(true),
+							);
+						},
 						disabled:
-							!archive.file_path ||
+							!printFile.hasPrintFile ||
+							printFile.fetching ||
 							!hasPermission("queue:create") ||
 							!canModify(
 								"archives",
 								"reprint",
 								archive.created_by_id,
 							),
-						title: !archive.file_path
+						title: !printFile.hasPrintFile
 							? t("archives.card.noFileForReprint")
 							: !hasPermission("queue:create")
 								? t("archives.permission.noAddToQueue")
@@ -507,7 +562,9 @@ function ArchiveCard({
 											archive.created_by_id,
 									  )
 									? t("archives.permission.noReprint")
-									: undefined,
+									: printFile.canFetch
+										? t("archives.card.fetchFromPrinter")
+										: undefined,
 					},
 					{
 						label: t("archives.menu.openInBambuStudio"),
@@ -1571,9 +1628,14 @@ function ArchiveCard({
 								variant="primary"
 								size="sm"
 								className="flex-1 min-w-0 overflow-hidden"
-								onClick={() => setShowReprint(true)}
+								onClick={() => {
+									void printFile.withPrintFile(() =>
+										setShowReprint(true),
+									);
+								}}
 								disabled={
-									!archive.file_path ||
+									!printFile.hasPrintFile ||
+									printFile.fetching ||
 									!hasPermission("queue:create") ||
 									!canModify(
 										"archives",
@@ -1582,7 +1644,7 @@ function ArchiveCard({
 									)
 								}
 								title={
-									!archive.file_path
+									!printFile.hasPrintFile
 										? t("archives.card.noFileForReprint")
 										: !hasPermission("queue:create")
 											? t(
@@ -1596,7 +1658,11 @@ function ArchiveCard({
 												? t(
 														"archives.card.noPermissionReprint",
 													)
-												: undefined
+												: printFile.canFetch
+													? t(
+															"archives.card.fetchFromPrinter",
+														)
+													: undefined
 								}
 							>
 								<Printer className="w-3 h-3 flex-shrink-0" />
@@ -2061,6 +2127,7 @@ function ArchiveCard({
 function ArchiveListRow({
 	archive,
 	printerName,
+	printerProvider,
 	isSelected,
 	onSelect,
 	selectionMode,
@@ -2073,6 +2140,7 @@ function ArchiveListRow({
 }: {
 	archive: Archive;
 	printerName: string;
+	printerProvider?: string;
 	isSelected: boolean;
 	onSelect: (id: number) => void;
 	selectionMode: boolean;
@@ -2084,6 +2152,7 @@ function ArchiveListRow({
 	onNavigateToArchive?: (archiveId: number) => void;
 }) {
 	const queryClient = useQueryClient();
+	const printFile = useArchivePrintFile(archive, printerProvider, t);
 	const { showToast } = useToast();
 	const { hasPermission, canModify } = useAuth();
 	const [showEdit, setShowEdit] = useState(false);
@@ -2349,16 +2418,21 @@ function ArchiveListRow({
 					{
 						label: t("common.print"),
 						icon: <Printer className="w-4 h-4" />,
-						onClick: () => setShowReprint(true),
+						onClick: () => {
+							void printFile.withPrintFile(() =>
+								setShowReprint(true),
+							);
+						},
 						disabled:
-							!archive.file_path ||
+							!printFile.hasPrintFile ||
+							printFile.fetching ||
 							!hasPermission("queue:create") ||
 							!canModify(
 								"archives",
 								"reprint",
 								archive.created_by_id,
 							),
-						title: !archive.file_path
+						title: !printFile.hasPrintFile
 							? t("archives.card.noFileForReprint")
 							: !hasPermission("queue:create")
 								? t("archives.permission.noAddToQueue")
@@ -2368,7 +2442,9 @@ function ArchiveListRow({
 											archive.created_by_id,
 									  )
 									? t("archives.permission.noReprint")
-									: undefined,
+									: printFile.canFetch
+										? t("archives.card.fetchFromPrinter")
+										: undefined,
 					},
 					{
 						label: t("archives.menu.openInBambuStudio"),
@@ -2953,8 +3029,14 @@ function ArchiveListRow({
 						<Button
 							variant="ghost"
 							size="sm"
-							onClick={() => setShowReprint(true)}
+							onClick={() => {
+								void printFile.withPrintFile(() =>
+									setShowReprint(true),
+								);
+							}}
 							disabled={
+								!printFile.hasPrintFile ||
+								printFile.fetching ||
 								!canModify(
 									"archives",
 									"reprint",
@@ -2962,13 +3044,19 @@ function ArchiveListRow({
 								)
 							}
 							title={
-								!canModify(
-									"archives",
-									"reprint",
-									archive.created_by_id,
-								)
-									? t("archives.card.noPermissionReprint")
-									: t("archives.card.reprint")
+								!printFile.hasPrintFile
+									? t("archives.card.noFileForReprint")
+									: !canModify(
+												"archives",
+												"reprint",
+												archive.created_by_id,
+										  )
+										? t("archives.card.noPermissionReprint")
+										: printFile.canFetch
+											? t(
+													"archives.card.fetchFromPrinter",
+												)
+											: t("archives.card.reprint")
 							}
 							className="text-bambu-green hover:text-bambu-green-light hover:bg-bambu-green/10"
 						>
@@ -3856,6 +3944,9 @@ export function ArchivesPage() {
 	}, [logPageSize]);
 
 	const printerMap = new Map(printers?.map((p) => [p.id, p.name]) || []);
+	const printerProviderMap = new Map(
+		printers?.map((p) => [p.id, p.provider]) || [],
+	);
 
 	// Extract unique materials and colors from archives
 	const uniqueMaterials = [
@@ -4872,6 +4963,13 @@ export function ArchivesPage() {
 										: archive.sliced_for_model ||
 											"No Printer"
 								}
+								printerProvider={
+									archive.printer_id
+										? printerProviderMap.get(
+												archive.printer_id,
+											)
+										: undefined
+								}
 								isSelected={selectedIds.has(archive.id)}
 								onSelect={toggleSelect}
 								selectionMode={selectionMode}
@@ -4928,6 +5026,13 @@ export function ArchivesPage() {
 												) || "Unknown"
 											: archive.sliced_for_model ||
 												"No Printer"
+									}
+									printerProvider={
+										archive.printer_id
+											? printerProviderMap.get(
+													archive.printer_id,
+												)
+											: undefined
 									}
 									isSelected={selectedIds.has(archive.id)}
 									onSelect={toggleSelect}

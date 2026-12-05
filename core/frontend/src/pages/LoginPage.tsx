@@ -714,11 +714,11 @@ export function LoginPage() {
 				<div className="text-center">
 					<div
 						className="flex items-center justify-center gap-3 mb-6"
-						aria-label={farmName || "3D Printer Platform"}
+						aria-label={farmName || "BeE Printer Farm"}
 					>
 						<img
 							src={brandAvatarSrc}
-							alt={farmName || "3D Printer Platform app icon"}
+							alt={farmName || "BeE Printer Farm app icon"}
 							className={`h-12 w-12 rounded-xl ${farmAvatar ? "object-cover shadow-sm border border-bambu-dark-tertiary" : "object-contain"}`}
 							onError={(e) => {
 								e.currentTarget.onerror = null;
@@ -733,9 +733,9 @@ export function LoginPage() {
 								</div>
 							) : (
 								<div className="text-2xl font-extrabold tracking-tight text-white">
-									3D Printer{" "}
+									BeE{" "}
 									<span className="text-bambu-green-light">
-										Platform
+										Printer Farm
 									</span>
 								</div>
 							)}

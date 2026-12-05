@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { Suspense, useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { Printer, Archive, ListOrdered, BarChart3, Cloud, Settings, Sun, Moon, ChevronLeft, ChevronRight, Keyboard, ArrowUpCircle, Wrench, FolderKanban, FolderOpen, X, Menu, Info, Plug, Bug, LogOut, Key, Loader2, Disc3, ShieldAlert, Bell, Globe, Monitor, PanelLeftClose, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -509,7 +509,7 @@ export function Layout() {
               <div className="flex items-center gap-2.5">
                 <img
                   src={brandAvatarSrc}
-                  alt={farmName || 'Printbuddy'}
+                  alt={farmName || 'BeE Printer Farm'}
                   className="h-8 w-8 rounded-lg object-cover shadow-sm border border-bambu-dark-tertiary"
                   onError={(e) => {
                     e.currentTarget.onerror = null;
@@ -517,14 +517,14 @@ export function Layout() {
                   }}
                 />
                 <span className="font-bold text-white text-base tracking-tight truncate max-w-[200px]">
-                  {farmName || 'Print Buddy'}
+                  {farmName || 'BeE Printer Farm'}
                 </span>
               </div>
             ) : (
               <img
                 src={appAssetPath(mode === 'dark' ? '/img/printbuddy_logo_dark.png' : '/img/printbuddy_logo_light.png')}
-                alt="Printbuddy"
-                className="h-8"
+                alt="BeE Printer Farm"
+                className="h-8 w-auto object-contain"
               />
             )}
           </NavLink>
@@ -564,7 +564,7 @@ export function Layout() {
                 <div className="flex items-center gap-3 w-full px-2 py-1">
                   <img
                     src={brandAvatarSrc}
-                    alt={farmName || 'Printbuddy'}
+                    alt={farmName || 'BeE Printer Farm'}
                     className="h-10 w-10 shrink-0 rounded-xl object-cover shadow-md border border-bambu-dark-tertiary"
                     onError={(e) => {
                       e.currentTarget.onerror = null;
@@ -573,7 +573,7 @@ export function Layout() {
                   />
                   <div className="flex flex-col min-w-0 flex-1 text-left">
                     <span className="font-bold text-white text-base leading-tight truncate">
-                      {farmName || 'Print Buddy'}
+                      {farmName || 'BeE Printer Farm'}
                     </span>
                     <span className="text-[11px] font-medium text-bambu-gray truncate">
                       3D Print Farm
@@ -583,7 +583,7 @@ export function Layout() {
               ) : (
                 <img
                   src={brandAvatarSrc}
-                  alt={farmName || 'Printbuddy'}
+                  alt={farmName || 'BeE Printer Farm'}
                   className="h-8 w-8 rounded-lg object-cover shadow-sm"
                   onError={(e) => {
                     e.currentTarget.onerror = null;
@@ -594,8 +594,8 @@ export function Layout() {
             ) : (
               <img
                 src={appAssetPath(sidebarBrandImagePath)}
-                alt="Printbuddy"
-                className={isSidebarCompact || sidebarExpanded ? 'h-16 w-auto' : 'h-8 w-8'}
+                alt="BeE Printer Farm"
+                className={isSidebarCompact || sidebarExpanded ? 'h-16 w-auto max-w-full object-contain' : 'h-8 w-8 object-contain'}
               />
             )}
           </NavLink>
@@ -994,7 +994,15 @@ export function Layout() {
             </button>
           </div>
         )}
-        <Outlet />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-24 text-bambu-gray">
+              <Loader2 className="w-6 h-6 animate-spin text-bambu-green" />
+            </div>
+          }
+        >
+          <Outlet />
+        </Suspense>
       </main>
 
       {/* Keyboard Shortcuts Modal */}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -12,8 +13,16 @@ from urllib.parse import quote, urljoin, urlparse, urlunparse
 import httpx
 
 from backend.app.services.bambu_mqtt import FilaSwitchState, NozzleInfo, PrintOptions
+from backend.app.services.printer_providers._http_common import serialized_status_update
 
 logger = logging.getLogger(__name__)
+
+# Klipper's object list only changes on a config reload/restart, but the status
+# poll needs it several times per cycle (fans, chamber, tool heads) and light/
+# fan/chamber commands need it too. Cache it briefly instead of re-fetching it
+# on every request; it is also dropped on (re)connect and whenever Klippy is
+# not ready or a status poll fails.
+_MOONRAKER_OBJECTS_CACHE_TTL_SECONDS = 300.0
 
 
 @dataclass
@@ -571,6 +580,13 @@ class MoonrakerPrinterClient:
         self._last_snapmaker_tray_sig: Any | None = None
         self.slot_overrides: dict[tuple[int, int], dict[str, Any]] = {}
         self._file_printable_objects: dict[Any, Any] = {}
+        # One pooled HTTP client per printer: keep-alive avoids a fresh TCP
+        # connect (and DNS lookup) for each of the several requests a status
+        # poll makes. httpx.Client is safe to share between threads.
+        self._http: httpx.Client | None = None
+        self._http_lock = threading.Lock()
+        self._objects_cache: list[str] | None = None
+        self._objects_cache_at = 0.0
 
     def set_slot_override(
         self,
@@ -728,8 +744,32 @@ class MoonrakerPrinterClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.auth_token}"} if self.auth_token else {}
 
+    def _http_client(self) -> httpx.Client:
+        with self._http_lock:
+            if self._http is None:
+                self._http = httpx.Client(timeout=self.timeout)
+            return self._http
+
+    def _close_http_client(self) -> None:
+        with self._http_lock:
+            client, self._http = self._http, None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 - closing is best effort
+                pass
+
+    def _http_get(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self._http_client().get(url, **kwargs)
+
+    def _http_post(self, url: str, **kwargs: Any) -> httpx.Response:
+        return self._http_client().post(url, **kwargs)
+
+    def _invalidate_objects_cache(self) -> None:
+        self._objects_cache = None
+
     def _get(self, path: str, *, base_url: str | None = None) -> dict[str, Any]:
-        response = httpx.get(
+        response = self._http_get(
             urljoin(base_url or self.base_url, path.lstrip("/")), headers=self._headers, timeout=self.timeout
         )
         response.raise_for_status()
@@ -805,9 +845,15 @@ class MoonrakerPrinterClient:
         return normalized
 
     def _available_objects(self) -> list[str]:
+        cached = self._objects_cache
+        if cached is not None and time.monotonic() - self._objects_cache_at < _MOONRAKER_OBJECTS_CACHE_TTL_SECONDS:
+            return list(cached)
         objects = self._get("printer/objects/list")
         available = objects.get("objects", []) if isinstance(objects, dict) else []
-        return [name for name in available if isinstance(name, str)] if isinstance(available, list) else []
+        names = [name for name in available if isinstance(name, str)] if isinstance(available, list) else []
+        self._objects_cache = names
+        self._objects_cache_at = time.monotonic()
+        return list(names)
 
     def _available_fan_objects(self, available: list[str] | None = None) -> list[str]:
         if available is None:
@@ -1381,7 +1427,7 @@ class MoonrakerPrinterClient:
                         logger.debug("on_ams_change callback failed: %s", e)
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        response = httpx.post(
+        response = self._http_post(
             urljoin(self.base_url, path.lstrip("/")), json=payload, headers=self._headers, timeout=self.timeout
         )
         response.raise_for_status()
@@ -1424,7 +1470,7 @@ class MoonrakerPrinterClient:
         root = str(storage or "gcodes").strip().strip("/") or "gcodes"
         target = self._normalize_gcodes_path(remote_path) or local_path.name
         with open(local_path, "rb") as fh:
-            response = httpx.post(
+            response = self._http_post(
                 urljoin(self.base_url, "server/files/upload"),
                 data={"root": root, "path": target.rsplit("/", 1)[0] if "/" in target else ""},
                 files={"file": (target.rsplit("/", 1)[-1], fh, "application/octet-stream")},
@@ -1435,6 +1481,7 @@ class MoonrakerPrinterClient:
         return True
 
     def connect(self) -> None:
+        self._invalidate_objects_cache()
         last_exc: Exception | None = None
         for candidate in self.base_url_candidates:
             try:
@@ -1463,6 +1510,8 @@ class MoonrakerPrinterClient:
     def disconnect(self, timeout: float = 0) -> None:  # noqa: ARG002 - kept for Bambu client compatibility
         was_connected = self.state.connected
         self.state.connected = False
+        self._invalidate_objects_cache()
+        self._close_http_client()
         if was_connected and self.on_state_change:
             self.on_state_change(self.state)
 
@@ -1524,6 +1573,7 @@ class MoonrakerPrinterClient:
             if self.on_print_complete:
                 self.on_print_complete(payload)
 
+    @serialized_status_update
     def request_status_update(self) -> bool:
         previous_state = self._last_state if self._has_status_sample else None
         try:
@@ -1533,7 +1583,16 @@ class MoonrakerPrinterClient:
         core_query = ["webhooks", "print_stats", "virtual_sdcard", "display_status", "extruder", "heater_bed"]
         if "exclude_object" in available_objects:
             core_query.append("exclude_object")
-        status = self._query_objects(core_query)
+        try:
+            status = self._query_objects(core_query)
+        except Exception:
+            # Moonraker/Klippy may have restarted with a different config.
+            self._invalidate_objects_cache()
+            raise
+        webhooks = status.get("webhooks") if isinstance(status, dict) else None
+        if isinstance(webhooks, dict) and str(webhooks.get("state") or "ready").lower() != "ready":
+            # Klippy is starting up/shutdown: its object list is incomplete.
+            self._invalidate_objects_cache()
         fan_status = self._query_fan_status(available_objects)
         if fan_status:
             status.update(fan_status)
@@ -1642,7 +1701,7 @@ class MoonrakerPrinterClient:
 
     def download_file(self, remote_path: str) -> bytes | None:
         normalized = self._normalize_gcodes_path(remote_path)
-        response = httpx.get(
+        response = self._http_get(
             urljoin(self.base_url, f"server/files/gcodes/{normalized}"),
             headers=self._headers,
             timeout=max(self.timeout, 60.0),
@@ -1651,6 +1710,40 @@ class MoonrakerPrinterClient:
             return None
         response.raise_for_status()
         return response.content
+
+    def download_file_to(self, remote_path: str, dest: Path, *, max_bytes: int | None = None) -> int | None:
+        """Stream a G-code file from Moonraker into ``dest``.
+
+        Returns the size written, or None when the file is not on the printer
+        or is larger than ``max_bytes`` (``dest`` is removed then). Streaming
+        keeps large G-code files out of memory.
+        """
+        normalized = self._normalize_gcodes_path(remote_path)
+        url = urljoin(self.base_url, f"server/files/gcodes/{quote(normalized)}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        written = 0
+        try:
+            with httpx.stream(
+                "GET", url, headers=self._headers, timeout=max(self.timeout, 120.0)
+            ) as response:
+                if response.status_code == 404:
+                    return None
+                response.raise_for_status()
+                declared = _safe_int(response.headers.get("content-length"))
+                if max_bytes is not None and declared is not None and declared > max_bytes:
+                    return None
+                with dest.open("wb") as handle:
+                    for chunk in response.iter_bytes(1024 * 1024):
+                        written += len(chunk)
+                        if max_bytes is not None and written > max_bytes:
+                            handle.close()
+                            dest.unlink(missing_ok=True)
+                            return None
+                        handle.write(chunk)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        return written
 
     def delete_file(self, remote_path: str, *, storage: str | None = None) -> bool:
         root = str(storage or "gcodes").strip().strip("/") or "gcodes"

@@ -411,13 +411,16 @@ class TestSmartPlugManager:
         """Verify starting scheduler twice doesn't create multiple tasks."""
         mock_schedule_task = MagicMock()
         mock_snapshot_task = MagicMock()
+        mock_status_poll_task = MagicMock()
         manager._scheduler_task = mock_schedule_task
         manager._snapshot_task = mock_snapshot_task
+        manager._status_poll_task = mock_status_poll_task
 
         # Mock the loop coroutines to avoid unawaited coroutine warnings
         with (
             patch.object(manager, "_schedule_loop") as mock_loop,
             patch.object(manager, "_snapshot_loop") as mock_snapshot,
+            patch.object(manager, "_status_poll_loop") as mock_status_poll,
             patch("asyncio.create_task") as mock_create,
         ):
             manager.start_scheduler()
@@ -425,20 +428,25 @@ class TestSmartPlugManager:
             mock_create.assert_not_called()  # Should not create new tasks
             mock_loop.assert_not_called()
             mock_snapshot.assert_not_called()
+            mock_status_poll.assert_not_called()
 
     def test_stop_scheduler_cancels_snapshot_task(self, manager):
-        """Verify stopping scheduler also cancels the snapshot loop (#941)."""
+        """Verify stopping scheduler also cancels snapshot and status poll loops (#941)."""
         mock_schedule_task = MagicMock()
         mock_snapshot_task = MagicMock()
+        mock_status_poll_task = MagicMock()
         manager._scheduler_task = mock_schedule_task
         manager._snapshot_task = mock_snapshot_task
+        manager._status_poll_task = mock_status_poll_task
 
         manager.stop_scheduler()
 
         mock_schedule_task.cancel.assert_called_once()
         mock_snapshot_task.cancel.assert_called_once()
+        mock_status_poll_task.cancel.assert_called_once()
         assert manager._scheduler_task is None
         assert manager._snapshot_task is None
+        assert manager._status_poll_task is None
 
 
 class TestGetPlugsForPrinter:

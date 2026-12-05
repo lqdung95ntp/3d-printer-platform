@@ -216,6 +216,7 @@ import type {
 	HMSError,
 	InventorySpool,
 	SmartPlug,
+	SmartPlugStatus,
 	PrinterDiagnosticResult,
 	ScheduledDrying,
 } from "../api/client";
@@ -266,6 +267,14 @@ import { PrintModal } from "../components/PrintModal";
 import { PrinterInfoModal } from "../components/PrinterInfoModal";
 import { FeedDirectionModal } from "../components/FeedDirectionModal";
 import { PeiCalibrationModal } from "../components/PeiCalibrationModal";
+import {
+	AMS3H_UNIT_ID,
+	RACK_EXTERNAL_MIN,
+	externalSlotIndex,
+	isAms3hUnit,
+	isH3cModel,
+	rackExternalLabel,
+} from "../utils/trayIds";
 import {
 	getAmsLabel,
 	getEmptySlotKind,
@@ -2967,6 +2976,10 @@ function PrinterCard({
 	aiDetection,
 	aiLastError = null,
 	isLocked = false,
+	managedSmartPlugs = false,
+	smartPlugProp = null,
+	scriptPlugsProp,
+	plugStatusProp = null,
 }: {
 	printer: Printer;
 	hideIfDisconnected?: boolean;
@@ -2974,6 +2987,10 @@ function PrinterCard({
 	viewMode?: ViewMode;
 	cardSize?: number;
 	isLocked?: boolean;
+	managedSmartPlugs?: boolean;
+	smartPlugProp?: SmartPlug | null;
+	scriptPlugsProp?: SmartPlug[];
+	plugStatusProp?: SmartPlugStatus | null;
 	amsThresholds?: {
 		humidityGood: number;
 		humidityFair: number;
@@ -3145,7 +3162,10 @@ function PrinterCard({
 			);
 			// Only reachable if a custom preset set dropped PLA itself.
 			const preset = dryingPresets[filType] ?? DRYING_PRESETS["PLA"];
-			const moduleType = ams.module_type as "n3f" | "n3s";
+			// The AMS 3H dryer uses the AMS 2 Pro presets.
+			const moduleType = (
+				isAms3hUnit(ams) ? "n3f" : ams.module_type
+			) as "n3f" | "n3s";
 			setDryingFilament(filType);
 			setDryingTemp(preset[moduleType] || preset.n3f);
 			setDryingDuration(
@@ -3757,26 +3777,32 @@ function PrinterCard({
 				}
 			: null;
 
-	// Fetch smart plug for this printer
-	const { data: smartPlug } = useQuery({
+	// Fetch smart plug for this printer (skipped when PrintersPage provides batched data)
+	const { data: fetchedSmartPlug } = useQuery({
 		queryKey: ["smartPlugByPrinter", printer.id],
 		queryFn: () => api.getSmartPlugByPrinter(printer.id),
+		enabled: !managedSmartPlugs,
 	});
+	const smartPlug = managedSmartPlugs ? smartPlugProp : fetchedSmartPlug;
 
-	// Fetch script plugs for this printer (for multi-device control)
-	const { data: scriptPlugs } = useQuery({
+	// Fetch script plugs for this printer (skipped when PrintersPage provides batched data)
+	const { data: fetchedScriptPlugs } = useQuery({
 		queryKey: ["scriptPlugsByPrinter", printer.id],
 		queryFn: () => api.getScriptPlugsByPrinter(printer.id),
+		enabled: !managedSmartPlugs,
 	});
+	const scriptPlugs = managedSmartPlugs ? scriptPlugsProp : fetchedScriptPlugs;
 
-	// Fetch smart plug status if plug exists (faster refresh for energy monitoring)
-	const { data: plugStatus } = useQuery({
+	// Fetch smart plug status if plug exists (skipped when PrintersPage provides batched statuses)
+	const { data: fetchedPlugStatus } = useQuery({
 		queryKey: ["smartPlugStatus", smartPlug?.id],
 		queryFn: () =>
 			smartPlug ? api.getSmartPlugStatus(smartPlug.id) : null,
-		enabled: !!smartPlug,
+		enabled: !managedSmartPlugs && !!smartPlug,
 		refetchInterval: 10000, // 10 seconds for real-time power display
 	});
+	const plugStatus = managedSmartPlugs ? plugStatusProp : fetchedPlugStatus;
+	const effectivePlugState = plugStatus?.state ?? smartPlug?.last_state ?? null;
 
 	// Fetch queue count for this printer
 	const { data: queueItems } = useQuery({
@@ -4050,19 +4076,12 @@ function PrinterCard({
 	});
 
 	// AMS Filament Backup toggle (auto-switch to a backup spool when one runs out).
-	// Invalidate BOTH printer-status cache keys — the codebase has two conventions
-	// ('printerStatus' camelCase + 'printer-status' kebab-case used by PrintModal /
-	// useMultiPrinterFilamentMapping). Hitting only one would leave PrintModal
-	// showing the old backup state until the user reopens it.
 	const setAmsBackupMutation = useMutation({
 		mutationFn: (enabled: boolean) =>
 			api.setAmsFilamentBackup(printer.id, enabled),
 		onSuccess: (_data, enabled) => {
 			queryClient.invalidateQueries({
 				queryKey: ["printerStatus", printer.id],
-			});
-			queryClient.invalidateQueries({
-				queryKey: ["printer-status", printer.id],
 			});
 			showToast(
 				t(
@@ -4086,10 +4105,39 @@ function PrinterCard({
 			smartPlug
 				? api.controlSmartPlug(smartPlug.id, action)
 				: Promise.reject("No plug"),
-		onSuccess: () => {
+		onSuccess: (_data, action) => {
+			if (smartPlug) {
+				const newState = action === "on" ? "ON" : "OFF";
+				queryClient.setQueryData<Record<number, SmartPlugStatus>>(
+					["smart-plug-statuses"],
+					(old) => {
+						if (!old) return old;
+						const prev = old[smartPlug.id];
+						return {
+							...old,
+							[smartPlug.id]: {
+								state: newState,
+								reachable: true,
+								device_name: prev?.device_name ?? null,
+								energy:
+									newState === "OFF" && prev?.energy
+										? { ...prev.energy, power: 0 }
+										: (prev?.energy ?? null),
+							},
+						};
+					},
+				);
+			}
 			queryClient.invalidateQueries({
 				queryKey: ["smartPlugStatus", smartPlug?.id],
 			});
+			queryClient.invalidateQueries({
+				queryKey: ["smart-plug-status", smartPlug?.id],
+			});
+			queryClient.invalidateQueries({
+				queryKey: ["smart-plug-statuses"],
+			});
+			queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
 		},
 	});
 
@@ -4918,7 +4966,12 @@ function PrinterCard({
 		// carries does not address an HT unit, so the load is refused whatever the
 		// answer. Asking first would only put a dialog in front of the same error.
 		const isExternal = amsId === 255;
-		if (!ftsNeedsFeedDirection || isExternal || amsId >= 128) {
+		if (
+			!ftsNeedsFeedDirection ||
+			isExternal ||
+			amsId >= 128 ||
+			amsId === AMS3H_UNIT_ID
+		) {
 			loadAmsTrayMutation.mutate({ trayId });
 			return;
 		}
@@ -6373,6 +6426,7 @@ function PrinterCard({
 										"H2D Pro",
 										"H2C",
 										"H2S",
+										"H3C",
 									].includes(printer.model ?? "") && (
 										<span
 											className={`flex items-center px-2 py-1 rounded-full text-xs ${
@@ -7991,13 +8045,14 @@ function PrinterCard({
 															);
 														})()}
 
-													{/* Airduct Mode (P2S / X2D / H2*) */}
+													{/* Airduct Mode (P2S / X2D / H2* / H3C) */}
 													{[
 														"P2S",
 														"X2D",
 														"H2D",
 														"H2C",
 														"H2S",
+														"H3C",
 													].includes(
 														printer.model ?? "",
 													) &&
@@ -8828,10 +8883,23 @@ function PrinterCard({
 									const htAms = amsData.filter(
 										(ams) => ams.tray.length === 1,
 									);
-									// Only show external spool when there is NO AMS present
+									// H3C: one external input per hotend (247-255) on its one extruder.
+									const isRackPrinter =
+										isH3cModel(printer.model) ||
+										amsData.some((unit) =>
+											isAms3hUnit(unit),
+										) ||
+										status.vt_tray.some(
+											(vt) =>
+												(vt.id ?? 254) >=
+													RACK_EXTERNAL_MIN &&
+												(vt.id ?? 254) < 254,
+										);
+									// Only show external spool when there is NO AMS present (or on an H3C rack printer)
 									const hasAms = amsData.length > 0;
 									const showExternalSpool =
-										!hasAms && status.vt_tray.length > 0;
+										(!hasAms || isRackPrinter) &&
+										status.vt_tray.length > 0;
 									const isDualNozzle =
 										printer.nozzle_count === 2 ||
 										status?.temperatures?.nozzle_2 !==
@@ -8937,6 +9005,14 @@ function PrinterCard({
 													const isSnapmakerU1Unit =
 														ams.module_type ===
 														"snapmaker_u1";
+													// H3C: its AMS 3H is one unit with nine slots, each feeding its own hotend.
+													const isAms3h =
+														isAms3hUnit(ams);
+													const amsDryZoneSlots =
+														isAms3h
+															? (ams.dry_zone_slots ??
+																[])
+															: [];
 													const amsDisplayLabel =
 														isSnapmakerU1Unit
 															? "Spools"
@@ -8961,9 +9037,9 @@ function PrinterCard({
 														<div
 															key={ams.id}
 															style={getAmsCardStyle(
-																4,
+																isAms3h ? 9 : 4,
 															)}
-															className="min-w-0 p-2 bg-bambu-dark rounded-[10px] space-y-1"
+															className={`min-w-0 p-2 bg-bambu-dark rounded-[10px] space-y-1 ${isAms3h ? "w-full" : ""}`}
 														>
 															{/* Header: Label + Stats (no icon) */}
 															<div className="flex w-full min-h-7 items-center justify-between gap-2 rounded-lg bg-bambu-dark-secondary px-2 py-1">
@@ -9098,7 +9174,8 @@ function PrinterCard({
 																			(ams.module_type ===
 																				"n3f" ||
 																				ams.module_type ===
-																					"n3s") &&
+																					"n3s" ||
+																				isAms3h) &&
 																			hasPermission(
 																				"printers:control",
 																			) && (
@@ -9241,6 +9318,27 @@ function PrinterCard({
 																				"printers.drying.active",
 																			)}
 																		</span>
+																		{amsDryZoneSlots.length >
+																			0 && (
+																			<span className="text-amber-700/80 dark:text-amber-300/70">
+																				{t(
+																					"printers.ams3h.dryZone",
+																					{
+																						slots: amsDryZoneSlots
+																							.map(
+																								(
+																									slot,
+																								) =>
+																									slot +
+																									1,
+																							)
+																							.join(
+																								" + ",
+																							),
+																					},
+																				)}
+																			</span>
+																		)}
 																		{/* The temperature is only ever known from the target we
                                     cached when sending the command — the filament can also
                                     be read off a uniformly loaded unit, so it can outlive
@@ -9294,11 +9392,13 @@ function PrinterCard({
 																		)}
 																	</div>
 																)}
-															{/* Slots grid: 4 columns - always render 4 slots */}
+															{/* Slots grid: 4 columns (9 for H3C AMS 3H) */}
 															<div
 																className="grid w-full gap-1"
 																style={slotGridStyle(
-																	4,
+																	isAms3h
+																		? 9
+																		: 4,
 																)}
 															>
 																{isSnapmakerU1Unit && (
@@ -9311,9 +9411,25 @@ function PrinterCard({
 																		</div>
 																	</>
 																)}
-																{[
-																	0, 1, 2, 3,
-																].map(
+																{(isAms3h
+																	? [
+																			0,
+																			1,
+																			2,
+																			3,
+																			4,
+																			5,
+																			6,
+																			7,
+																			8,
+																		]
+																	: [
+																			0,
+																			1,
+																			2,
+																			3,
+																		]
+																).map(
 																	(
 																		slotIdx,
 																	) => {
@@ -9352,11 +9468,14 @@ function PrinterCard({
 																				tray,
 																			);
 																		// Check if this is the currently loaded tray
-																		// Global tray ID = ams.id * 4 + slot index (for standard AMS)
+																		// Global tray ID = ams.id * 4 + slot index (for standard AMS;
+																		// the H3C's AMS 3H is 28 + slot)
 																		const globalTrayId =
-																			ams.id *
-																				4 +
-																			slotIdx;
+																			getGlobalTrayId(
+																				ams.id,
+																				slotIdx,
+																				false,
+																			);
 																		const isActive =
 																			isSnapmakerU1Unit
 																				? (status?.active_extruder !==
@@ -9879,9 +9998,11 @@ function PrinterCard({
 																									startAmsLoad(
 																										ams.id,
 																										slotIdx,
-																										ams.id *
-																											4 +
+																										getGlobalTrayId(
+																											ams.id,
 																											slotIdx,
+																											false,
+																										),
 																									);
 																									setAmsSlotMenu(
 																										null,
@@ -9929,9 +10050,11 @@ function PrinterCard({
 																										{
 																											trayId: isSnapmakerU1Unit
 																												? slotIdx
-																												: ams.id *
-																														4 +
-																													slotIdx,
+																												: getGlobalTrayId(
+																														ams.id,
+																														slotIdx,
+																														false,
+																													),
 																										},
 																									);
 																									setAmsSlotMenu(
@@ -9971,9 +10094,11 @@ function PrinterCard({
 																								amsId: ams.id,
 																								slotId: slotIdx,
 																								loadTrayId:
-																									ams.id *
-																										4 +
-																									slotIdx,
+																									getGlobalTrayId(
+																										ams.id,
+																										slotIdx,
+																										false,
+																									),
 																								isRefreshing,
 																							},
 																						)}
@@ -10302,9 +10427,11 @@ function PrinterCard({
 																								amsId: ams.id,
 																								slotId: slotIdx,
 																								loadTrayId:
-																									ams.id *
-																										4 +
-																									slotIdx,
+																									getGlobalTrayId(
+																										ams.id,
+																										slotIdx,
+																										false,
+																									),
 																								isRefreshing,
 																							},
 																						)}
@@ -11482,9 +11609,11 @@ function PrinterCard({
 														</div>
 													);
 												})}
-												{/* External spool(s) - only shown when NO AMS is present */}
+												{/* External spool(s) - shown when NO AMS is present or on H3C rack printer */}
 												{showExternalSpool && (
-													<div className="col-span-6 md:col-span-4 min-w-0 p-2 bg-bambu-dark rounded-[10px] space-y-1">
+													<div
+														className={`${status.vt_tray.length > 2 ? "w-full col-span-12" : "col-span-6 md:col-span-4"} min-w-0 p-2 bg-bambu-dark rounded-[10px] space-y-1`}
+													>
 														<div className="flex w-full min-h-7 items-center gap-1.5 rounded-lg bg-bambu-dark-secondary px-2 py-1">
 															<span className="block min-w-0 flex-1 truncate text-[length:var(--pc-t10,10px)] text-white font-medium">
 																{t(
@@ -11496,18 +11625,30 @@ function PrinterCard({
 															className="grid w-full gap-1"
 															style={slotGridStyle(
 																status.vt_tray
-																	.length > 1
-																	? 2
-																	: 1,
+																	.length > 2
+																	? status
+																			.vt_tray
+																			.length
+																	: status
+																				.vt_tray
+																				.length >
+																		  1
+																		? 2
+																		: 1,
 															)}
 														>
 															{[...status.vt_tray]
-																.sort(
-																	(a, b) =>
-																		(a.id ??
-																			254) -
-																		(b.id ??
-																			254),
+																.sort((a, b) =>
+																	isRackPrinter
+																		? // H3C: Ext-1 (255) ... Ext-9 (247), in hotend order
+																			(b.id ??
+																				254) -
+																			(a.id ??
+																				254)
+																		: (a.id ??
+																				254) -
+																			(b.id ??
+																				254),
 																)
 																.map(
 																	(
@@ -11534,19 +11675,24 @@ function PrinterCard({
 																				: effectiveTrayNow ===
 																					extTrayId;
 																		const slotTrayId =
-																			extTrayId -
-																			254; // 0 or 1
+																			externalSlotIndex(
+																				extTrayId,
+																			); // 0 or 1 (H3C: 0-8)
 																		const extLabel =
-																			isDualNozzle
-																				? extTrayId ===
-																					254
-																					? t(
-																							"printers.extL",
-																						)
-																					: t(
-																							"printers.extR",
-																						)
-																				: "";
+																			isRackPrinter
+																				? rackExternalLabel(
+																						extTrayId,
+																					)
+																				: isDualNozzle
+																					? extTrayId ===
+																						254
+																						? t(
+																								"printers.extL",
+																							)
+																						: t(
+																								"printers.extR",
+																							)
+																					: "";
 																		const extCloudInfo =
 																			extTray.tray_info_idx
 																				? filamentInfo?.[
@@ -12365,7 +12511,7 @@ function PrinterCard({
 										<button
 											onClick={() => {
 												if (
-													plugStatus?.state === "ON"
+													effectivePlugState === "ON"
 												) {
 													setShowPowerOffConfirm(
 														true,
@@ -12385,7 +12531,7 @@ function PrinterCard({
 													"smart_plugs:control",
 												)
 													? "bg-bambu-dark-tertiary/50 text-bambu-gray/50"
-													: plugStatus?.state === "ON"
+													: effectivePlugState === "ON"
 														? "bg-bambu-green/20 text-bambu-green hover:bg-bambu-green/30"
 														: "bg-bambu-dark-tertiary text-bambu-gray hover:text-white hover:bg-bambu-dark-tertiary/80"
 											}`}
@@ -12396,7 +12542,7 @@ function PrinterCard({
 													? t(
 															"printers.permission.noSmartPlugControl",
 														)
-													: plugStatus?.state === "ON"
+													: effectivePlugState === "ON"
 														? "Turn off"
 														: "Turn on"
 											}
@@ -17074,22 +17220,29 @@ function usePrinterOfflineStatus(printerId: number) {
 function PowerDropdownItem({
 	printer,
 	plug,
+	plugStatusProp,
+	useExternalStatus = false,
 	onPowerOn,
 	isPowering,
 }: {
 	printer: Printer;
-	plug: { id: number; name: string };
+	plug: { id: number; name: string; last_state?: string | null };
+	plugStatusProp?: SmartPlugStatus | null;
+	useExternalStatus?: boolean;
 	onPowerOn: (plugId: number) => void;
 	isPowering: boolean;
 }) {
 	const isOffline = usePrinterOfflineStatus(printer.id);
 
-	// Fetch plug status
-	const { data: plugStatus } = useQuery({
+	// Fetch plug status only when not supplied by parent batch query
+	const { data: fetchedPlugStatus } = useQuery({
 		queryKey: ["smartPlugStatus", plug.id],
 		queryFn: () => api.getSmartPlugStatus(plug.id),
+		enabled: !useExternalStatus,
 		refetchInterval: 10000,
 	});
+	const plugStatus = useExternalStatus ? plugStatusProp : fetchedPlugStatus;
+	const effectiveState = plugStatus?.state ?? plug.last_state ?? null;
 
 	// Only show if printer is offline
 	if (!isOffline) {
@@ -17102,23 +17255,23 @@ function PowerDropdownItem({
 				<span className="text-sm text-gray-900 dark:text-white truncate">
 					{printer.name}
 				</span>
-				{plugStatus && (
+				{effectiveState && (
 					<span
 						className={`text-xs px-1.5 py-0.5 rounded ${
-							plugStatus.state === "ON"
+							effectiveState === "ON"
 								? "bg-bambu-green/20 text-bambu-green"
 								: "bg-red-500/20 text-red-400"
 						}`}
 					>
-						{plugStatus.state || "?"}
+						{effectiveState || "?"}
 					</span>
 				)}
 			</div>
 			<button
 				onClick={() => onPowerOn(plug.id)}
-				disabled={isPowering || plugStatus?.state === "ON"}
+				disabled={isPowering || effectiveState === "ON"}
 				className={`px-2 py-1 text-xs rounded transition-colors flex items-center gap-1 ${
-					plugStatus?.state === "ON"
+					effectiveState === "ON"
 						? "bg-bambu-green/20 text-bambu-green cursor-default"
 						: "bg-bambu-green/20 text-bambu-green hover:bg-bambu-green hover:text-white"
 				}`}
@@ -17398,10 +17551,17 @@ export function PrintersPage() {
 		[hasPermission, queryClient],
 	);
 
-	// Fetch all smart plugs to know which printers have them
+	// Fetch all smart plugs + batched cached statuses in parallel (eliminates
+	// per-card N+1 waterfall on page load / refresh)
 	const { data: smartPlugs } = useQuery({
 		queryKey: ["smart-plugs"],
 		queryFn: api.getSmartPlugs,
+	});
+	const { data: smartPlugStatuses } = useQuery({
+		queryKey: ["smart-plug-statuses"],
+		queryFn: api.getSmartPlugStatuses,
+		refetchInterval: smartPlugs && smartPlugs.length === 0 ? false : 10000,
+		staleTime: 5000,
 	});
 
 	// Fetch maintenance overview for all printers to show badges
@@ -17547,17 +17707,43 @@ export function PrintersPage() {
 			{} as Record<number, PrinterMaintenanceInfo>,
 		) || {};
 
-	// Create a map of printer_id -> smart plug
-	const smartPlugByPrinter =
-		smartPlugs?.reduce(
-			(acc, plug) => {
-				if (plug.printer_id) {
-					acc[plug.printer_id] = plug;
+	// Create maps of printer_id -> main smart plug and printer_id -> HA card entities
+	// Matches backend get_smart_plug_by_printer & get_script_plugs_by_printer rules.
+	const { smartPlugByPrinter, scriptPlugsByPrinter } = useMemo(() => {
+		const mainMap: Record<number, SmartPlug> = {};
+		const scriptsMap: Record<number, SmartPlug[]> = {};
+		if (!smartPlugs) {
+			return { smartPlugByPrinter: mainMap, scriptPlugsByPrinter: scriptsMap };
+		}
+		for (const plug of smartPlugs) {
+			if (!plug.printer_id) continue;
+			const isScript =
+				plug.plug_type === "homeassistant" &&
+				Boolean(plug.ha_entity_id?.startsWith("script."));
+			const existing = mainMap[plug.printer_id];
+			if (!existing) {
+				mainMap[plug.printer_id] = plug;
+			} else {
+				const existingIsScript =
+					existing.plug_type === "homeassistant" &&
+					Boolean(existing.ha_entity_id?.startsWith("script."));
+				if (existingIsScript && !isScript) {
+					mainMap[plug.printer_id] = plug;
 				}
-				return acc;
-			},
-			{} as Record<number, (typeof smartPlugs)[0]>,
-		) || {};
+			}
+			if (
+				plug.plug_type === "homeassistant" &&
+				plug.ha_entity_id &&
+				plug.show_on_printer_card
+			) {
+				if (!scriptsMap[plug.printer_id]) {
+					scriptsMap[plug.printer_id] = [];
+				}
+				scriptsMap[plug.printer_id].push(plug);
+			}
+		}
+		return { smartPlugByPrinter: mainMap, scriptPlugsByPrinter: scriptsMap };
+	}, [smartPlugs]);
 
 	const addMutation = useMutation({
 		mutationFn: api.createPrinter,
@@ -17592,6 +17778,7 @@ export function PrintersPage() {
 		mutationFn: (plugId: number) => api.controlSmartPlug(plugId, "on"),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
+			queryClient.invalidateQueries({ queryKey: ["smart-plug-statuses"] });
 			setPoweringOn(null);
 		},
 		onError: () => {
@@ -18426,6 +18613,14 @@ export function PrintersPage() {
 											plug={
 												smartPlugByPrinter[printer.id]
 											}
+											plugStatusProp={
+												smartPlugStatuses?.[
+													smartPlugByPrinter[
+														printer.id
+													].id
+												] ?? null
+											}
+											useExternalStatus={true}
 											onPowerOn={(plugId) => {
 												setPoweringOn(plugId);
 												powerOnMutation.mutate(plugId);
@@ -18828,6 +19023,23 @@ export function PrintersPage() {
 												obicoPrinterStatus?.last_error ??
 												null
 											}
+											managedSmartPlugs={true}
+											smartPlugProp={
+												smartPlugByPrinter[printer.id] ??
+												null
+											}
+											scriptPlugsProp={
+												scriptPlugsByPrinter[printer.id]
+											}
+											plugStatusProp={
+												smartPlugByPrinter[printer.id]
+													? (smartPlugStatuses?.[
+															smartPlugByPrinter[
+																printer.id
+															].id
+														] ?? null)
+													: null
+											}
 										/>
 									))}
 								</div>
@@ -18919,6 +19131,18 @@ export function PrintersPage() {
 									: undefined
 							}
 							aiLastError={obicoPrinterStatus?.last_error ?? null}
+							managedSmartPlugs={true}
+							smartPlugProp={
+								smartPlugByPrinter[printer.id] ?? null
+							}
+							scriptPlugsProp={scriptPlugsByPrinter[printer.id]}
+							plugStatusProp={
+								smartPlugByPrinter[printer.id]
+									? (smartPlugStatuses?.[
+											smartPlugByPrinter[printer.id].id
+										] ?? null)
+									: null
+							}
 						/>
 					))}
 				</div>

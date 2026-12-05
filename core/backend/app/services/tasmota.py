@@ -48,7 +48,13 @@ class TasmotaService:
         auth = (username, password) if username and password else None
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            timeout = httpx.Timeout(
+                connect=min(2.0, self.timeout),
+                read=self.timeout,
+                write=min(2.0, self.timeout),
+                pool=min(2.0, self.timeout),
+            )
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.get(url, auth=auth)
                 response.raise_for_status()
                 return response.json()

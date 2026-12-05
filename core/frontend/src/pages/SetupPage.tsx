@@ -78,18 +78,18 @@ export function SetupPage() {
 				<div className="text-center">
 					<div
 						className="flex items-center justify-center gap-3 mb-6"
-						aria-label="3D Printer Platform"
+						aria-label="BeE Printer Farm"
 					>
 						<img
 							src={appAssetPath("/img/printbuddy_icon.png")}
-							alt="3D Printer Platform app icon"
+							alt="BeE Printer Farm app icon"
 							className="h-12 w-12 rounded-xl object-contain"
 						/>
 						<div className="text-left leading-none">
 							<div className="text-2xl font-extrabold tracking-tight text-white">
-								3D Printer{" "}
+								BeE{" "}
 								<span className="text-bambu-green-light">
-									Platform
+									Printer Farm
 								</span>
 							</div>
 							<div className="mt-1 text-[0.55rem] font-semibold uppercase tracking-[0.22em] text-bambu-gray">

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import logging
@@ -3042,37 +3043,14 @@ async def upload_archives_bulk(
     }
 
 
-@router.get("/{archive_id}/plates")
-async def get_archive_plates(
-    archive_id: int,
-    db: AsyncSession = Depends(get_db),
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.ARCHIVES_READ),
-):
-    """Get available plates from a multi-plate 3MF archive.
-
-    Returns a list of plates with their index, name, thumbnail availability,
-    and filament requirements. For single-plate exports, returns a single plate.
-    """
+def _parse_archive_plates_sync(file_path: Path, archive_id: int) -> tuple[list[dict], list[str], dict[str, str | None], bool]:
+    """Synchronously parse plate metadata from an archived 3MF file (run in worker thread)."""
     import re
 
     import defusedxml.ElementTree as ET
 
-    service = ArchiveService(db)
-    archive = await service.get_archive(archive_id)
-    if not archive:
-        raise HTTPException(404, "Archive not found")
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "Archive file not found")
-
-    plates = []
-    # Initialize so the `has_gcode = bool(gcode_files)` after the try/except
-    # never raises NameError when the archive isn't a valid zip (e.g. plain
-    # .gcode file from a sliced-archive flow that didn't request 3MF output).
+    plates: list[dict] = []
     gcode_files: list[str] = []
-    # Printer / process preset names the 3MF was prepared with — used by the
-    # SliceModal to default its dropdowns (#1325).
     embedded_presets: dict[str, str | None] = {"printer": None, "process": None}
 
     try:
@@ -3080,21 +3058,16 @@ async def get_archive_plates(
             namelist = zf.namelist()
             embedded_presets = extract_embedded_presets_from_3mf(zf)
 
-            # Find all plate gcode files to determine available plates
             gcode_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".gcode")]
 
-            # If no gcode is present (source-only or unsliced), fall back to plate JSON/PNG
             plate_indices: list[int] = []
             if gcode_files:
-                # Extract plate indices from gcode filenames
                 for gf in gcode_files:
-                    # "Metadata/plate_5.gcode" -> 5
                     try:
-                        # Remove "Metadata/plate_" and ".gcode"
                         plate_str = gf[15:-6]
                         plate_indices.append(int(plate_str))
                     except ValueError:
-                        pass  # Skip gcode file with non-numeric plate index
+                        pass
             else:
                 plate_json_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".json")]
                 plate_png_files = [
@@ -3121,26 +3094,17 @@ async def get_archive_plates(
                         plate_indices.append(index)
 
             if not plate_indices:
-                # No plate metadata found
-                return {
-                    "archive_id": archive_id,
-                    "filename": archive.filename,
-                    "plates": [],
-                    "is_multi_plate": False,
-                }
+                return [], gcode_files, embedded_presets, False
 
             plate_indices.sort()
 
-            # Parse model_settings.config for plate names + object assignments
-            # Plate names are stored with plater_id and plater_name keys
-            plate_names = {}  # plater_id -> name
+            plate_names = {}
             plate_object_ids: dict[int, list[str]] = {}
             object_names_by_id: dict[str, str] = {}
             if "Metadata/model_settings.config" in namelist:
                 try:
                     model_content = zf.read("Metadata/model_settings.config").decode()
                     model_root = ET.fromstring(model_content)
-                    # Build object ID -> name map
                     for obj_elem in model_root.findall(".//object"):
                         obj_id = obj_elem.get("id")
                         if not obj_id:
@@ -3160,7 +3124,7 @@ async def get_archive_plates(
                                 try:
                                     plater_id = int(value)
                                 except ValueError:
-                                    pass  # Skip plate with non-numeric plater_id
+                                    pass
                             elif key == "plater_name" and value:
                                 plater_name = value.strip()
                         if plater_id is not None and plater_name:
@@ -3177,10 +3141,9 @@ async def get_archive_plates(
                                         if obj_id not in plate_object_ids[plater_id]:
                                             plate_object_ids[plater_id].append(obj_id)
                 except Exception:
-                    pass  # model_settings.config parsing is optional
+                    pass
 
-            # Parse slice_info.config for plate metadata
-            plate_metadata = {}  # plate_index -> {filaments, prediction, weight, name, objects}
+            plate_metadata = {}
             if "Metadata/slice_info.config" in namelist:
                 content = zf.read("Metadata/slice_info.config").decode()
                 root = ET.fromstring(content)
@@ -3188,7 +3151,6 @@ async def get_archive_plates(
                 for plate_elem in root.findall(".//plate"):
                     plate_info = {"filaments": [], "prediction": None, "weight": None, "name": None, "objects": []}
 
-                    # Get plate index from metadata
                     plate_index = None
                     for meta in plate_elem.findall("metadata"):
                         key = meta.get("key")
@@ -3197,19 +3159,18 @@ async def get_archive_plates(
                             try:
                                 plate_index = int(value)
                             except ValueError:
-                                pass  # Skip plate with non-numeric index
+                                pass
                         elif key == "prediction" and value:
                             try:
                                 plate_info["prediction"] = int(value)
                             except ValueError:
-                                pass  # Skip non-numeric print time prediction
+                                pass
                         elif key == "weight" and value:
                             try:
                                 plate_info["weight"] = float(value)
                             except ValueError:
-                                pass  # Skip non-numeric filament weight
+                                pass
 
-                    # Get filaments used in this plate
                     for filament_elem in plate_elem.findall("filament"):
                         filament_id = filament_elem.get("id")
                         filament_type = filament_elem.get("type", "")
@@ -3233,29 +3194,21 @@ async def get_archive_plates(
                                 }
                             )
 
-                    # Sort filaments by slot ID
                     plate_info["filaments"].sort(key=lambda x: x["slot_id"])
 
-                    # Collect all object names on this plate
                     for obj_elem in plate_elem.findall("object"):
                         obj_name = obj_elem.get("name")
                         if obj_name and obj_name not in plate_info["objects"]:
                             plate_info["objects"].append(obj_name)
 
-                    # Set plate name: prefer custom name from model_settings.config,
-                    # fall back to first object name if no custom name was set
                     if plate_index is not None:
                         custom_name = plate_names.get(plate_index)
                         if custom_name:
                             plate_info["name"] = custom_name
-                        else:
-                            # Fall back to first object name as hint
-                            if plate_info["objects"]:
-                                plate_info["name"] = plate_info["objects"][0]
-
+                        elif plate_info["objects"]:
+                            plate_info["name"] = plate_info["objects"][0]
                         plate_metadata[plate_index] = plate_info
 
-            # Parse plate_*.json for object lists when slice_info is missing
             plate_json_objects: dict[int, list[str]] = {}
             for name in namelist:
                 match = re.match(r"^Metadata/plate_(\d+)\.json$", name)
@@ -3278,7 +3231,6 @@ async def get_archive_plates(
                 except Exception:
                     continue
 
-            # Build plate list
             for idx in plate_indices:
                 meta = plate_metadata.get(idx, {})
                 has_thumbnail = f"Metadata/plate_{idx}.png" in namelist
@@ -3315,10 +3267,40 @@ async def get_archive_plates(
     except Exception as e:
         logger.warning("Failed to parse plates from archive %s: %s", archive_id, e)
 
-    # Has gcode iff the plate list was built from .gcode filenames (as opposed
-    # to the JSON/PNG fallback for source-only 3MF projects). Callers that need
-    # to preview gcode — the viewer, skip-objects — can gate on this instead of
-    # 404-ing on every plate request.
+    return plates, gcode_files, embedded_presets, True
+
+
+@router.get("/{archive_id}/plates")
+async def get_archive_plates(
+    archive_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.ARCHIVES_READ),
+):
+    """Get available plates from a multi-plate 3MF archive.
+
+    Returns a list of plates with their index, name, thumbnail availability,
+    and filament requirements. For single-plate exports, returns a single plate.
+    """
+    service = ArchiveService(db)
+    archive = await service.get_archive(archive_id)
+    if not archive:
+        raise HTTPException(404, "Archive not found")
+
+    file_path = settings.base_dir / archive.file_path
+    if not file_path.is_file():
+        raise HTTPException(404, "Archive file not found")
+
+    plates, gcode_files, embedded_presets, has_plate_metadata = await asyncio.to_thread(
+        _parse_archive_plates_sync, file_path, archive_id
+    )
+    if not has_plate_metadata:
+        return {
+            "archive_id": archive_id,
+            "filename": archive.filename,
+            "plates": [],
+            "is_multi_plate": False,
+        }
+
     has_gcode = bool(gcode_files)
     return {
         "archive_id": archive_id,
@@ -3515,133 +3497,54 @@ async def get_filament_requirements(
         stored_filaments = (archive.extra_data or {}).get("filaments")
         if isinstance(stored_filaments, list) and stored_filaments:
             return {"archive_id": archive_id, "filename": archive.filename, "plate_id": plate_id, "filaments": stored_filaments}
-        meta = extract_gcode_file_metadata(file_path)
+        meta = await asyncio.to_thread(extract_gcode_file_metadata, file_path)
         filaments = meta.get("filaments", [])
         return {"archive_id": archive_id, "filename": archive.filename, "plate_id": plate_id, "filaments": filaments}
+
+    from backend.app.api.routes.library import _parse_3mf_filaments_sync
 
     filaments = []
 
     try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            # Parse slice_info.config for filament requirements
-            if "Metadata/slice_info.config" in zf.namelist():
-                content = zf.read("Metadata/slice_info.config").decode()
-                root = ET.fromstring(content)
+        filaments, project_filaments, nozzle_mapping = await asyncio.to_thread(
+            _parse_3mf_filaments_sync, file_path, plate_id
+        )
 
-                # If plate_id is specified, find filaments for that specific plate
-                if plate_id is not None:
-                    # Find the plate element with matching index
-                    for plate_elem in root.findall(".//plate"):
-                        plate_index = None
-                        for meta in plate_elem.findall("metadata"):
-                            if meta.get("key") == "index":
-                                try:
-                                    plate_index = int(meta.get("value", "0"))
-                                except ValueError:
-                                    pass  # Skip plate with non-numeric index metadata
-                                break
+        # Unsliced project files: see library.py for full rationale.
+        if not filaments and project_filaments:
+            used_slot_ids: set[int] = set()
+            if plate_id is not None:
+                parsed_filament_names: list[str] | None = None
+                if filament_names:
+                    parsed_filament_names = [
+                        n.strip() for n in filament_names.replace(";", ",").split(",") if n.strip()
+                    ] or None
+                preview = await _try_preview_slice_filaments(
+                    db,
+                    kind="archive",
+                    source_id=archive_id,
+                    plate_id=plate_id,
+                    file_path=file_path,
+                    request_id=request_id,
+                    bundle_id=bundle_id,
+                    printer_name=printer_name,
+                    process_name=process_name,
+                    filament_names=parsed_filament_names,
+                )
+                if preview is not None:
+                    used_slot_ids = {f["slot_id"] for f in preview}
+            fallback_all_used = not used_slot_ids
+            for f in project_filaments:
+                f["used_in_plate"] = fallback_all_used or f["slot_id"] in used_slot_ids
+            filaments = project_filaments
 
-                        if plate_index == plate_id:
-                            # Extract filaments from this plate element
-                            for filament_elem in plate_elem.findall("filament"):
-                                filament_id = filament_elem.get("id")
-                                filament_type = filament_elem.get("type", "")
-                                filament_color = filament_elem.get("color", "")
-                                used_g = filament_elem.get("used_g", "0")
-                                used_m = filament_elem.get("used_m", "0")
+        # Sort by slot ID
+        filaments.sort(key=lambda x: x["slot_id"])
 
-                                tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                                try:
-                                    used_grams = float(used_g)
-                                except (ValueError, TypeError):
-                                    used_grams = 0
-
-                                if used_grams > 0 and filament_id:
-                                    filaments.append(
-                                        {
-                                            "slot_id": int(filament_id),
-                                            "type": filament_type,
-                                            "color": filament_color,
-                                            "used_grams": round(used_grams, 1),
-                                            "used_meters": float(used_m) if used_m else 0,
-                                            "tray_info_idx": tray_info_idx,
-                                            "used_in_plate": True,
-                                        }
-                                    )
-                            break
-                else:
-                    # No plate_id specified - extract all filaments with used_g > 0
-                    # This is the legacy behavior for single-plate files
-                    for filament_elem in root.findall(".//filament"):
-                        filament_id = filament_elem.get("id")
-                        filament_type = filament_elem.get("type", "")
-                        filament_color = filament_elem.get("color", "")
-                        used_g = filament_elem.get("used_g", "0")
-                        used_m = filament_elem.get("used_m", "0")
-
-                        tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                        # Only include filaments that are actually used
-                        try:
-                            used_grams = float(used_g)
-                        except (ValueError, TypeError):
-                            used_grams = 0
-
-                        if used_grams > 0 and filament_id:
-                            filaments.append(
-                                {
-                                    "slot_id": int(filament_id),
-                                    "type": filament_type,
-                                    "color": filament_color,
-                                    "used_grams": round(used_grams, 1),
-                                    "used_meters": float(used_m) if used_m else 0,
-                                    "tray_info_idx": tray_info_idx,
-                                    "used_in_plate": True,
-                                }
-                            )
-
-            # Unsliced project files: see library.py for full rationale.
-            # Return the FULL project_settings.config slot list with a
-            # used_in_plate flag derived from the preview slice; the
-            # CLI needs every slot pre-filled to avoid silent default
-            # substitution.
-            if not filaments:
-                project_filaments = extract_project_filaments_from_3mf(zf)
-                used_slot_ids: set[int] = set()
-                if project_filaments and plate_id is not None:
-                    parsed_filament_names: list[str] | None = None
-                    if filament_names:
-                        parsed_filament_names = [
-                            n.strip() for n in filament_names.replace(";", ",").split(",") if n.strip()
-                        ] or None
-                    preview = await _try_preview_slice_filaments(
-                        db,
-                        kind="archive",
-                        source_id=archive_id,
-                        plate_id=plate_id,
-                        file_path=file_path,
-                        request_id=request_id,
-                        bundle_id=bundle_id,
-                        printer_name=printer_name,
-                        process_name=process_name,
-                        filament_names=parsed_filament_names,
-                    )
-                    if preview is not None:
-                        used_slot_ids = {f["slot_id"] for f in preview}
-                fallback_all_used = not used_slot_ids
-                for f in project_filaments:
-                    f["used_in_plate"] = fallback_all_used or f["slot_id"] in used_slot_ids
-                filaments = project_filaments
-
-            # Sort by slot ID
-            filaments.sort(key=lambda x: x["slot_id"])
-
-            # Enrich with nozzle mapping for dual-nozzle printers
-            nozzle_mapping = extract_nozzle_mapping_from_3mf(zf)
-            if nozzle_mapping:
-                for filament in filaments:
-                    filament["nozzle_id"] = nozzle_mapping.get(filament["slot_id"])
+        # Enrich with nozzle mapping for dual-nozzle printers
+        if nozzle_mapping:
+            for filament in filaments:
+                filament["nozzle_id"] = nozzle_mapping.get(filament["slot_id"])
 
     except Exception as e:
         logger.warning("Failed to parse filament requirements from archive %s: %s", archive_id, e)
@@ -3753,6 +3656,76 @@ async def slice_archive(
         "status": job.status,
         "status_url": f"/api/v1/slice-jobs/{job.id}",
     }
+
+
+_FETCH_PRINTER_FILE_ERRORS = {
+    "not_gcode": (409, "This archive's file is not a G-code file, so it cannot be fetched from the printer."),
+    "unsupported": (409, "Fetching the print file is only supported for Klipper/Moonraker printers."),
+    "not_connected": (400, "Printer is not connected"),
+    "not_on_printer": (
+        404,
+        "The G-code file is no longer on the printer (or is larger than the size limit), so it cannot be reprinted.",
+    ),
+    "error": (502, "Could not download the G-code file from the printer. See the server log for details."),
+}
+
+
+@router.post("/{archive_id}/fetch-printer-file", response_model=ArchiveResponse)
+async def fetch_archive_file_from_printer(
+    archive_id: int,
+    db: AsyncSession = Depends(get_db),
+    auth_result: tuple[User | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.ARCHIVES_REPRINT_ALL,
+            Permission.ARCHIVES_REPRINT_OWN,
+        )
+    ),
+):
+    """Copy a fileless Klipper archive's G-code from the printer into the archive.
+
+    Archives of prints started outside the platform (Fluidd, Mainsail, the
+    printer's touchscreen, a slicer upload) are fileless when the automatic
+    copy failed. As long as the file is still on the printer, this fetches it
+    so the archive can be reprinted or queued.
+    """
+    from backend.app.main import fetch_moonraker_gcode_into_archive
+    from backend.app.models.printer import Printer
+    from backend.app.services.printer_manager import printer_manager
+
+    user, can_modify_all = auth_result
+
+    archive = await db.get(PrintArchive, archive_id)
+    if not archive:
+        raise HTTPException(404, "Archive not found")
+    if not can_modify_all and user and archive.created_by_id != user.id:
+        raise HTTPException(403, "You can only reprint your own archives")
+
+    if not archive.file_path:
+        printer = await db.get(Printer, archive.printer_id) if archive.printer_id else None
+        if not printer or (printer.provider or "").lower() not in {"klipper", "mainsail", "fluidd"}:
+            raise HTTPException(*_FETCH_PRINTER_FILE_ERRORS["unsupported"])
+        if not printer_manager.is_connected(printer.id):
+            raise HTTPException(*_FETCH_PRINTER_FILE_ERRORS["not_connected"])
+        printer_id = printer.id
+        remote_filename = archive.filename
+        # Release this request's read transaction before the download.
+        await db.commit()
+
+        copied, reason = await fetch_moonraker_gcode_into_archive(
+            printer_id, archive_id, remote_filename, logger, on_demand=True
+        )
+        if not copied and reason not in {"has_file"}:
+            if reason == "no_archive":
+                raise HTTPException(404, "Archive not found")
+            status, detail = _FETCH_PRINTER_FILE_ERRORS.get(reason, _FETCH_PRINTER_FILE_ERRORS["error"])
+            raise HTTPException(status, detail)
+
+    db.expire_all()
+    service = ArchiveService(db)
+    archive = await service.get_archive(archive_id)
+    if not archive:
+        raise HTTPException(404, "Archive not found")
+    return archive_to_response(archive)
 
 
 @router.post("/{archive_id}/reprint")

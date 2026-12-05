@@ -16,9 +16,12 @@ describe('App Home Assistant ingress routing', () => {
 
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByAltText('Camera stream')).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByAltText('Camera stream')).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
 
     const src = screen.getByAltText('Camera stream').getAttribute('src') || '';
     expect(src).toContain('/api/hassio_ingress/printbuddy123/api/v1/printers/1/camera/stream');

@@ -134,7 +134,7 @@ import {
 	type LightBackground,
 	type ThemeAccent,
 } from "../contexts/ThemeContext";
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Palette, Building2, Upload } from "lucide-react";
 import { appAssetPath } from "../utils/assetPaths";
 import {
@@ -942,65 +942,10 @@ export function SettingsPage() {
 		queryFn: api.getSmartPlugs,
 	});
 
-	// Fetch energy data for all smart plugs when on the plugs tab
-	const { data: plugEnergySummary, isLoading: energyLoading } = useQuery({
-		queryKey: ["smart-plugs-energy", smartPlugs?.map((p) => p.id)],
-		queryFn: async () => {
-			if (!smartPlugs || smartPlugs.length === 0) return null;
-			const statuses = await Promise.all(
-				smartPlugs
-					.filter((p) => p.enabled)
-					.map(async (plug) => {
-						try {
-							const status = await api.getSmartPlugStatus(
-								plug.id,
-							);
-							return { plug, status };
-						} catch {
-							return {
-								plug,
-								status: null as SmartPlugStatus | null,
-							};
-						}
-					}),
-			);
-
-			// Aggregate energy data
-			let totalPower = 0;
-			let totalToday = 0;
-			let totalYesterday = 0;
-			let totalLifetime = 0;
-			let reachableCount = 0;
-
-			for (const { plug, status } of statuses) {
-				// For MQTT plugs, consider reachable if we have power data
-				const hasMqttData =
-					plug.plug_type === "mqtt" && status?.energy?.power != null;
-				const isReachable =
-					(status?.reachable || hasMqttData) && status?.energy;
-
-				if (isReachable) {
-					reachableCount++;
-					if (status.energy?.power != null)
-						totalPower += status.energy.power;
-					if (status.energy?.today != null)
-						totalToday += status.energy.today;
-					if (status.energy?.yesterday != null)
-						totalYesterday += status.energy.yesterday;
-					if (status.energy?.total != null)
-						totalLifetime += status.energy.total;
-				}
-			}
-
-			return {
-				totalPower,
-				totalToday,
-				totalYesterday,
-				totalLifetime,
-				reachableCount,
-				totalPlugs: smartPlugs.filter((p) => p.enabled).length,
-			};
-		},
+	// Fetch cached statuses & energy data for all smart plugs in one batch request
+	const { data: smartPlugStatuses, isLoading: energyLoading } = useQuery({
+		queryKey: ["smart-plug-statuses"],
+		queryFn: api.getSmartPlugStatuses,
 		enabled:
 			(activeTab === "plugs" || activeTab === "smart-power") &&
 			!!smartPlugs &&
@@ -1009,7 +954,51 @@ export function SettingsPage() {
 			activeTab === "plugs" || activeTab === "smart-power"
 				? 10000
 				: false, // Refresh every 10s when on plugs tab
+		staleTime: 5000,
 	});
+
+	const plugEnergySummary = useMemo(() => {
+		if (!smartPlugs || smartPlugs.length === 0 || !smartPlugStatuses) {
+			return null;
+		}
+		let totalPower = 0;
+		let totalToday = 0;
+		let totalYesterday = 0;
+		let totalLifetime = 0;
+		let reachableCount = 0;
+
+		const enabledPlugs = smartPlugs.filter((p) => p.enabled);
+		for (const plug of enabledPlugs) {
+			const status: SmartPlugStatus | undefined =
+				smartPlugStatuses[plug.id];
+			// For MQTT plugs, consider reachable if we have power data
+			const hasMqttData =
+				plug.plug_type === "mqtt" && status?.energy?.power != null;
+			const isReachable =
+				(status?.reachable || hasMqttData) && status?.energy;
+
+			if (isReachable) {
+				reachableCount++;
+				if (status.energy?.power != null)
+					totalPower += status.energy.power;
+				if (status.energy?.today != null)
+					totalToday += status.energy.today;
+				if (status.energy?.yesterday != null)
+					totalYesterday += status.energy.yesterday;
+				if (status.energy?.total != null)
+					totalLifetime += status.energy.total;
+			}
+		}
+
+		return {
+			totalPower,
+			totalToday,
+			totalYesterday,
+			totalLifetime,
+			reachableCount,
+			totalPlugs: enabledPlugs.length,
+		};
+	}, [smartPlugs, smartPlugStatuses]);
 
 	const { data: notificationProviders, isLoading: providersLoading } =
 		useQuery({
@@ -1804,6 +1793,9 @@ export function SettingsPage() {
 		},
 		onSuccess: (data, action) => {
 			queryClient.invalidateQueries({ queryKey: ["smart-plugs"] });
+			queryClient.invalidateQueries({
+				queryKey: ["smart-plug-statuses"],
+			});
 			queryClient.invalidateQueries({ queryKey: ["smart-plugs-energy"] });
 			if (data.failed === 0) {
 				showToast(
@@ -1914,6 +1906,8 @@ export function SettingsPage() {
 		// Check if there are actual changes
 		const hasChanges =
 			settings.auto_archive !== localSettings.auto_archive ||
+			Number(settings.moonraker_archive_gcode_max_mb ?? 200) !==
+				Number(localSettings.moonraker_archive_gcode_max_mb ?? 200) ||
 			settings.save_thumbnails !== localSettings.save_thumbnails ||
 			settings.capture_finish_photo !==
 				localSettings.capture_finish_photo ||
@@ -2053,6 +2047,8 @@ export function SettingsPage() {
 			// Only send the fields we manage on this page (exclude virtual_printer_* which are managed separately)
 			const settingsToSave: AppSettingsUpdate = {
 				auto_archive: localSettings.auto_archive,
+				moonraker_archive_gcode_max_mb:
+					localSettings.moonraker_archive_gcode_max_mb,
 				save_thumbnails: localSettings.save_thumbnails,
 				capture_finish_photo: localSettings.capture_finish_photo,
 				finish_photo_restore_plate:
@@ -3806,6 +3802,57 @@ export function SettingsPage() {
 													<div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
 												</label>
 											</div>
+											{/* Klipper prints started outside the platform: copy their G-code for reprints */}
+											<div>
+												<p className="text-white">
+													{t(
+														"settings.moonrakerArchiveGcode",
+													)}
+												</p>
+												<p className="text-sm text-bambu-gray mb-2">
+													{t(
+														"settings.moonrakerArchiveGcodeDescription",
+													)}
+												</p>
+												<div className="flex items-center gap-2">
+													<input
+														type="number"
+														min="0"
+														max="4096"
+														step="10"
+														value={
+															localSettings.moonraker_archive_gcode_max_mb ??
+															200
+														}
+														onChange={(e) => {
+															const value =
+																parseInt(
+																	e.target
+																		.value,
+																	10,
+																);
+															updateSetting(
+																"moonraker_archive_gcode_max_mb",
+																Number.isNaN(
+																	value,
+																)
+																	? 0
+																	: Math.min(
+																			Math.max(
+																				value,
+																				0,
+																			),
+																			4096,
+																		),
+															);
+														}}
+														className="w-24 px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+													/>
+													<span className="text-bambu-gray">
+														MB
+													</span>
+												</div>
+											</div>
 											<div className="flex items-center justify-between">
 												<div>
 													<p className="text-white">
@@ -5334,10 +5381,10 @@ export function SettingsPage() {
 																		</span>
 																	</div>
 																) : selfUpdateJob &&
-																selfUpdateJob.status !==
-																	"completed" &&
-																selfUpdateJob.status !==
-																	"failed" ? (
+																  selfUpdateJob.status !==
+																		"completed" &&
+																  selfUpdateJob.status !==
+																		"failed" ? (
 																	<div>
 																		<div className="flex items-center gap-2 text-sm text-bambu-gray">
 																			<Loader2 className="w-4 h-4 animate-spin" />
@@ -7780,6 +7827,15 @@ export function SettingsPage() {
 													<SmartPlugCard
 														key={plug.id}
 														plug={plug}
+														useExternalStatus={true}
+														externalStatus={
+															smartPlugStatuses?.[
+																plug.id
+															] ?? null
+														}
+														externalStatusLoading={
+															energyLoading
+														}
 														onEdit={(p) => {
 															setEditingPlug(p);
 															setShowPlugModal(

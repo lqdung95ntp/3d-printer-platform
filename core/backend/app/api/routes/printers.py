@@ -39,6 +39,7 @@ from backend.app.schemas.printer import (
     PrinterUpdate,
     PrintOptionsResponse,
     normalize_external_camera_update,
+    retarget_api_url_host,
 )
 from backend.app.services import direct_print_tracking
 from backend.app.services.bambu_ftp import (
@@ -53,10 +54,12 @@ from backend.app.services.bambu_ftp import (
 )
 from backend.app.services.elegoo_camera import is_bidirectional_filament_printer, is_snapmaker_u1_printer
 from backend.app.services.printer_diagnostic import run_connection_diagnostic
+from backend.app.services.bambu_mqtt import BambuMQTTClient
 from backend.app.services.printer_manager import (
     get_derived_status_name,
     printer_manager,
     resolve_plate_id,
+    run_client_call,
     supports_chamber_temp,
     supports_drying,
 )
@@ -68,6 +71,15 @@ from backend.app.services.printer_providers.factory import (
 from backend.app.services.printer_providers.moonraker import create_moonraker_client
 from backend.app.utils.filament_ids import effective_bambu_material, generic_bambu_filament_id
 from backend.app.utils.http import build_content_disposition
+from backend.app.utils.printer_models import has_ams3h
+from backend.app.utils.tray_ids import (
+    AMS3H_UNIT_ID,
+    AmsType,
+    external_tray_id,
+    h3c_global_tray,
+    h3c_slot_key,
+    unit_ams_type,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/printers", tags=["printers"])
@@ -239,7 +251,9 @@ async def _wait_for_provider_file(
     provider_client, remote_path: str, expected_size: int = 0, *, storage: str | None = None
 ) -> bool:
     for attempt in range(PROVIDER_UPLOAD_RECONCILE_ATTEMPTS):
-        if _provider_file_upload_verified(provider_client, remote_path, expected_size, storage=storage):
+        if await asyncio.to_thread(
+            _provider_file_upload_verified, provider_client, remote_path, expected_size, storage=storage
+        ):
             return True
         if attempt < PROVIDER_UPLOAD_RECONCILE_ATTEMPTS - 1:
             await asyncio.sleep(PROVIDER_UPLOAD_RECONCILE_INTERVAL_SECONDS)
@@ -630,6 +644,18 @@ async def update_printer(
 
     update_data = normalize_external_camera_update(printer_data.model_dump(exclude_unset=True))
 
+    if "ip_address" in update_data and update_data["ip_address"] != printer.ip_address:
+        # Klipper/PrusaLink/Snapmaker U1/Elegoo CC1 derive api_url and on-device
+        # external camera URLs from the IP at creation time. When the user only
+        # edits the IP, retarget any derived URL whose host matched the old IP
+        # (custom reverse-proxy or separate-host camera URLs are left alone).
+        new_ip = update_data["ip_address"]
+        for url_field in ("api_url", "external_camera_url", "external_camera_snapshot_url"):
+            if url_field not in update_data:
+                retargeted = retarget_api_url_host(getattr(printer, url_field, None), printer.ip_address, new_ip)
+                if retargeted:
+                    update_data[url_field] = retargeted
+
     if update_data.get("auto_swap") is True:
         from backend.app.services.swap_kit_guard import require_printer_swap_kit_active
 
@@ -657,7 +683,9 @@ async def update_printer(
     await db.refresh(printer)
 
     # Reconnect if connection settings changed
-    if any(k in update_data for k in ["ip_address", "access_code", "auth_token", "provider_options", "is_active"]):
+    if any(
+        k in update_data for k in ["ip_address", "api_url", "access_code", "auth_token", "provider_options", "is_active"]
+    ):
         printer_manager.disconnect_printer(printer_id)
         if printer.is_active:
             try:
@@ -885,6 +913,7 @@ async def get_printer_status(
                     # Drying: dry_time > 0 means drying is active (minutes remaining)
                     dry_time=int(ams_data.get("dry_time") or 0),
                     module_type=str(ams_data.get("module_type") or ""),
+                    **_rack_ams_fields(ams_data),
                 )
             )
 
@@ -1111,7 +1140,10 @@ async def refresh_printer_status(
     if not printer:
         raise HTTPException(404, "Printer not found")
 
-    success = printer_manager.request_status_update(printer_id)
+    if normalize_provider(getattr(printer, "provider", None)) != "bambu":
+        success = await asyncio.to_thread(printer_manager.request_status_update, printer_id)
+    else:
+        success = printer_manager.request_status_update(printer_id)
     if not success:
         raise HTTPException(400, "Printer not connected")
 
@@ -1569,7 +1601,8 @@ async def list_printer_files(
 
     provider_client = _provider_for_printer(printer)
     if provider_client is not None:
-        files = [_normalize_provider_file_entry(f) for f in provider_client.list_files(path, storage=storage)]
+        provider_files = await asyncio.to_thread(provider_client.list_files, path, storage=storage)
+        files = [_normalize_provider_file_entry(f) for f in provider_files]
     else:
         files = await list_files_async(printer.ip_address, printer.access_code, path, printer_model=printer.model)
         # Add full path to each file
@@ -1640,7 +1673,9 @@ async def upload_printer_file(
                         ),
                     )
             try:
-                success = provider_client.upload_file(tmp_path, remote_path, overwrite=overwrite, storage=storage)
+                success = await asyncio.to_thread(
+                    provider_client.upload_file, tmp_path, remote_path, overwrite=overwrite, storage=storage
+                )
                 if success:
                     success = await _wait_for_provider_file(
                         provider_client, remote_path, expected_size, storage=storage
@@ -1771,7 +1806,9 @@ async def upload_prusalink_firmware_file(
 
         reconciled = False
         try:
-            success = provider_client.upload_file(tmp_path, remote_path, overwrite=overwrite, storage=storage)
+            success = await asyncio.to_thread(
+                provider_client.upload_file, tmp_path, remote_path, overwrite=overwrite, storage=storage
+            )
             if success:
                 success = await _wait_for_provider_file(provider_client, remote_path, expected_size, storage=storage)
         except (httpx.TimeoutException, TimeoutError) as exc:
@@ -1834,7 +1871,7 @@ async def start_printer_file(
         get_file_info = getattr(provider_client, "get_file_info", None)
         if callable(get_file_info):
             try:
-                direct_file_info = get_file_info(path)
+                direct_file_info = await asyncio.to_thread(get_file_info, path)
             except Exception as exc:  # noqa: BLE001 — print start can continue without usage estimate
                 logger.debug("Could not fetch printer file metadata for %s on printer %s: %s", path, printer_id, exc)
 
@@ -1847,7 +1884,7 @@ async def start_printer_file(
             start_options["storage"] = storage
         if ams_mapping is not None:
             start_options["ams_mapping"] = ams_mapping
-        success = provider_client.start_print(path, **start_options)
+        success = await asyncio.to_thread(provider_client.start_print, path, **start_options)
     else:
         success = printer_manager.start_print(printer_id, path)
 
@@ -1881,7 +1918,7 @@ async def download_printer_file(
 
     provider_client = _provider_for_printer(printer)
     if provider_client is not None:
-        data = provider_client.download_file(path)
+        data = await asyncio.to_thread(provider_client.download_file, path)
     else:
         data = await download_file_bytes_async(
             printer.ip_address, printer.access_code, path, printer_model=printer.model
@@ -1931,7 +1968,7 @@ async def get_printer_file_gcode(
 
     provider_client = _provider_for_printer(printer)
     if provider_client is not None:
-        data = provider_client.download_file(path)
+        data = await asyncio.to_thread(provider_client.download_file, path)
     else:
         data = await download_file_bytes_async(
             printer.ip_address, printer.access_code, path, printer_model=printer.model
@@ -1989,7 +2026,7 @@ async def get_printer_file_plates(
 
     provider_client = _provider_for_printer(printer)
     if provider_client is not None:
-        data = provider_client.download_file(path)
+        data = await asyncio.to_thread(provider_client.download_file, path)
     else:
         data = await download_file_bytes_async(
             printer.ip_address, printer.access_code, path, printer_model=printer.model
@@ -2226,7 +2263,7 @@ async def get_printer_file_plate_thumbnail(
 
     provider_client = _provider_for_printer(printer)
     if provider_client is not None:
-        data = provider_client.download_file(path)
+        data = await asyncio.to_thread(provider_client.download_file, path)
     else:
         data = await download_file_bytes_async(
             printer.ip_address, printer.access_code, path, printer_model=printer.model
@@ -2309,7 +2346,7 @@ async def delete_printer_file(
 
     provider_client = _provider_for_printer(printer)
     if provider_client is not None:
-        success = provider_client.delete_file(path, storage=storage)
+        success = await asyncio.to_thread(provider_client.delete_file, path, storage=storage)
     else:
         success = await delete_file_async(printer.ip_address, printer.access_code, path, printer_model=printer.model)
     if not success:
@@ -2711,12 +2748,28 @@ async def start_calibration(
 # ============================================================================
 
 
+def _rack_ams_fields(ams_data: dict) -> dict:
+    """``ams_type`` / ``dry_zone_slots`` of an H3C's AMS 3H unit for the status API; {} for any other unit."""
+    try:
+        ams_id = int(ams_data.get("id", 0))
+    except (TypeError, ValueError):
+        return {}
+    kind = unit_ams_type(ams_id, ams_data.get("info"))
+    if kind != AmsType.ZMULTI_A:
+        return {}
+    slots = [s for s in ams_data.get("dry_zone_slots") or [] if isinstance(s, int) and 0 <= s < 9]
+    return {"ams_type": int(kind), "dry_zone_slots": slots}
+
+
 def _slot_preset_key(ams_id: int, tray_id: int) -> int:
     # Mirrors frontend getGlobalTrayId (amsHelpers.ts): AMS-HT (128-135) is keyed
     # by ams_id since each unit has a single slot and shares its global ID with
     # the unit itself. Regular AMS and external (255) use ams_id*4+tray_id.
     if 128 <= ams_id <= 135:
         return ams_id
+    # The H3C's AMS 3H (unit 32) is keyed by Studio's 28 + slot.
+    if ams_id == AMS3H_UNIT_ID:
+        return h3c_global_tray(ams_id, tray_id) or ams_id * 4 + tray_id
     return ams_id * 4 + tray_id
 
 
@@ -2932,7 +2985,9 @@ async def configure_ams_slot(
             hasattr(client, "_is_snapmaker_u1") and client._is_snapmaker_u1()
         ):
             if hasattr(client, "set_slot_override"):
-                client.set_slot_override(
+                await run_client_call(
+                    client,
+                    client.set_slot_override,
                     ams_id=ams_id,
                     tray_id=tray_id,
                     tray_type=tray_type,
@@ -2990,7 +3045,9 @@ async def configure_ams_slot(
         await db.commit()
 
         if hasattr(client, "set_slot_override"):
-            client.set_slot_override(
+            await run_client_call(
+                client,
+                client.set_slot_override,
                 ams_id=ams_id,
                 tray_id=tray_id,
                 tray_type=tray_type,
@@ -3045,7 +3102,7 @@ async def configure_ams_slot(
 
             if ams_id == 255:
                 vt_tray = state.raw_data.get("vt_tray") or []
-                ext_id = tray_id + 254
+                ext_id = external_tray_id(tray_id)  # 254/255, and an H3C's 247-253
                 for vt in vt_tray:
                     if isinstance(vt, dict) and int(vt.get("id", 254)) == ext_id:
                         current_tray_info_idx = vt.get("tray_info_idx", "")
@@ -3316,7 +3373,7 @@ async def configure_ams_slot(
 
     # Request fresh status push from printer so frontend gets updated data via WebSocket
     logger.info("[configure_ams_slot] Requesting status update from printer")
-    update_result = client.request_status_update()
+    update_result = await run_client_call(client, client.request_status_update)
     logger.info("[configure_ams_slot] Status update request result: %s", update_result)
 
     return {
@@ -3357,7 +3414,7 @@ async def reset_ams_slot(
             await db.commit()
 
         if hasattr(client, "reset_slot_override"):
-            client.reset_slot_override(ams_id=ams_id, tray_id=tray_id)
+            await run_client_call(client, client.reset_slot_override, ams_id=ams_id, tray_id=tray_id)
 
         raw_ams = client.state.raw_data.get("ams", []) if hasattr(client, "state") and hasattr(client.state, "raw_data") else []
         printer_manager.notify_ams_change(printer_id, raw_ams)
@@ -3385,7 +3442,7 @@ async def reset_ams_slot(
         await db.commit()
 
     # Request fresh status push from printer so frontend gets updated data via WebSocket
-    client.request_status_update()
+    await run_client_call(client, client.request_status_update)
 
     return {
         "success": True,
@@ -3576,7 +3633,7 @@ async def stop_print(
     if not client:
         raise HTTPException(400, "Printer not connected")
 
-    success = client.stop_print()
+    success = await run_client_call(client, client.stop_print)
     if not success:
         raise HTTPException(500, "Failed to stop print")
 
@@ -3652,7 +3709,7 @@ async def pause_print(
         raise HTTPException(400, "Printer provider does not support pause")
 
     try:
-        success = client.pause_print()
+        success = await run_client_call(client, client.pause_print)
     except Exception as exc:
         logger.error("Failed to pause print on printer %s: %s", printer_id, exc)
         raise HTTPException(500, f"Failed to pause print: {exc}")
@@ -3685,7 +3742,7 @@ async def resume_print(
         raise HTTPException(400, "Printer provider does not support resume")
 
     try:
-        success = client.resume_print()
+        success = await run_client_call(client, client.resume_print)
     except Exception as exc:
         logger.error("Failed to resume print on printer %s: %s", printer_id, exc)
         raise HTTPException(500, f"Failed to resume print: {exc}")
@@ -3719,7 +3776,7 @@ async def set_print_speed(
         raise HTTPException(400, "Printer provider does not support setting print speed")
 
     try:
-        success = client.set_print_speed(mode)
+        success = await run_client_call(client, client.set_print_speed, mode)
     except Exception as exc:
         logger.error("Failed to set print speed on printer %s: %s", printer_id, exc)
         raise HTTPException(500, f"Failed to set print speed: {exc}")
@@ -3779,7 +3836,7 @@ async def set_chamber_light(
     if not callable(set_chamber_light_method):
         raise HTTPException(400, "Chamber light control is not supported by this printer provider")
 
-    success = set_chamber_light_method(on)
+    success = await run_client_call(client, set_chamber_light_method, on)
     if not success:
         raise HTTPException(500, "Failed to control chamber light")
 
@@ -3828,7 +3885,7 @@ async def set_fan_speed(
         100 if force_binary_chamber and normalized_fan in {"chamber", "box", "box_fan"} and speed > 0 else speed
     )
     try:
-        success = set_fan_speed_method(normalized_fan, effective_speed)
+        success = await run_client_call(client, set_fan_speed_method, normalized_fan, effective_speed)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     if not success:
@@ -3910,7 +3967,7 @@ async def bed_jog(
     if force:
         lines.append("M211 S1")
 
-    if not client.send_gcode("\n".join(lines)):
+    if not await run_client_call(client, client.send_gcode, "\n".join(lines)):
         raise HTTPException(500, "Failed to send bed-jog command")
 
     return {"success": True, "message": f"Bed jog {distance:+.1f} mm sent"}
@@ -4076,7 +4133,7 @@ async def set_nozzle_temperature(
     set_temp = getattr(client, "set_nozzle_temperature", None)
     if not callable(set_temp):
         raise HTTPException(400, "Printer provider does not support nozzle temperature control")
-    if not set_temp(target):
+    if not await run_client_call(client, set_temp, target):
         raise HTTPException(500, "Failed to set nozzle temperature")
     return {"success": True, "message": f"Nozzle target set to {target}°C"}
 
@@ -4103,7 +4160,7 @@ async def set_bed_temperature(
     set_temp = getattr(client, "set_bed_temperature", None)
     if not callable(set_temp):
         raise HTTPException(400, "Printer provider does not support bed temperature control")
-    if not set_temp(target):
+    if not await run_client_call(client, set_temp, target):
         raise HTTPException(500, "Failed to set bed temperature")
     return {"success": True, "message": f"Bed target set to {target}°C"}
 
@@ -4158,7 +4215,7 @@ async def home_axes(
 
     provider = str(getattr(printer, "provider", "") or "").lower()
     script = axis_scripts[axes] if provider in {"klipper", "mainsail", "fluidd", "prusalink"} else "G28"
-    if not client.send_gcode(script):
+    if not await run_client_call(client, client.send_gcode, script):
         raise HTTPException(500, "Failed to send home command")
 
     message = "Full auto-home sequence sent" if script == "G28" else f"Home {axes.upper()} command sent"
@@ -4189,7 +4246,7 @@ async def extrude(
     send_gcode = getattr(client, "send_gcode", None)
     if not callable(send_gcode):
         raise HTTPException(400, "Printer provider does not support extrusion control")
-    if not send_gcode(f"M83\nG1 E{length:.2f} F{speed}\nM82"):
+    if not await run_client_call(client, send_gcode, f"M83\nG1 E{length:.2f} F{speed}\nM82"):
         raise HTTPException(500, "Failed to send extrude command")
 
     return {"success": True, "message": "Extrude command sent"}
@@ -4253,7 +4310,7 @@ async def get_printable_objects(
         # Query exclude_object directly from Moonraker HTTP API, never attempt Bambu FTP or archive overwrite!
         if reload or not client.state.printable_objects:
             try:
-                res = client._query_objects(["exclude_object"])
+                res = await asyncio.to_thread(client._query_objects, ["exclude_object"])
                 exclude_obj = res.get("exclude_object", {}) if isinstance(res, dict) else {}
                 klipper_objs = exclude_obj.get("objects", [])
                 if isinstance(klipper_objs, list) and klipper_objs:
@@ -4530,7 +4587,7 @@ async def skip_objects(
     if invalid_ids:
         raise HTTPException(400, f"Invalid object IDs: {invalid_ids}")
 
-    success = client.skip_objects(object_ids)
+    success = await run_client_call(client, client.skip_objects, object_ids)
     if not success:
         raise HTTPException(500, "Failed to skip objects")
 
@@ -4580,7 +4637,7 @@ async def refresh_ams_slot(
     if not client:
         raise HTTPException(400, "Printer not connected")
 
-    success, message = client.ams_refresh_tray(ams_id, slot_id)
+    success, message = await run_client_call(client, client.ams_refresh_tray, ams_id, slot_id)
     if not success:
         raise HTTPException(400, message)
 
@@ -4826,20 +4883,36 @@ async def ams_load(
     - 254: external spool (single-external printers, or Ext-L on dual-nozzle H2D)
     - 255: Ext-R on dual-nozzle H2D
     """
-    if tray_id not in range(16) and tray_id not in (254, 255):
-        raise HTTPException(400, "tray_id must be 0..15 (AMS slot), 254 (external / Ext-L), or 255 (Ext-R)")
+    if tray_id not in range(16) and tray_id not in range(28, 37) and tray_id not in (254, 255):
+        raise HTTPException(
+            400, "tray_id must be 0..15 (AMS slot), 28..36 (H3C AMS 3H), 254 (external / Ext-L), or 255 (Ext-R)"
+        )
 
     result = await db.execute(select(Printer).where(Printer.id == printer_id))
     printer = result.scalar_one_or_none()
     if not printer:
         raise HTTPException(404, "Printer not found")
 
+    # 28-36 are AMS 3H slots, and only an H3C has one.
+    ams3h_slot = h3c_slot_key(tray_id) if has_ams3h(printer.model) and tray_id in range(28, 37) else None
+    if tray_id in range(28, 37) and ams3h_slot is None:
+        raise HTTPException(400, "tray_id 28..36 names an AMS 3H slot, which only an H3C has")
+
     client = printer_manager.get_client(printer_id)
     if not client:
         raise HTTPException(400, "Printer not connected")
 
+    # An AMS 3H slot has nothing to feed until the AMS has pulled its filament
+    # in at the inlet; Studio offers no Load before that.
+    if ams3h_slot is not None and not client.rack_tray_has_filament(tray_id):
+        raise HTTPException(
+            409,
+            f"AMS 3H slot {ams3h_slot[1] + 1} has no filament. Push the filament into the slot's inlet "
+            "until the AMS pulls it in, then load it.",
+        )
+
     provider = str(getattr(printer, "provider", "") or "").lower()
-    success = client.ams_load_filament(tray_id)
+    success = await run_client_call(client, client.ams_load_filament, tray_id)
     if not success:
         model = str(getattr(printer, "model", "") or "").lower()
         if provider in {"klipper", "mainsail", "fluidd"} and "creality k2" in model and tray_id in range(16):
@@ -4851,7 +4924,9 @@ async def ams_load(
 
     from backend.app.services.elegoo_camera import is_snapmaker_u1_printer
 
-    if tray_id == 254:
+    if ams3h_slot is not None:
+        target = f"AMS 3H slot {ams3h_slot[1] + 1}"
+    elif tray_id == 254:
         target = "external spool"
     elif tray_id == 255:
         target = "Ext-R"
@@ -4872,8 +4947,10 @@ async def ams_unload(
     db: AsyncSession = Depends(get_db),
 ):
     """Unload the currently loaded filament, or a specific CFS slot when supported."""
-    if tray_id is not None and tray_id not in range(16) and tray_id not in (254, 255):
-        raise HTTPException(400, "tray_id must be 0..15 (AMS/CFS slot), 254 (external / Ext-L), or 255 (Ext-R)")
+    if tray_id is not None and tray_id not in range(16) and tray_id not in range(28, 37) and tray_id not in (254, 255):
+        raise HTTPException(
+            400, "tray_id must be 0..15 (AMS/CFS slot), 28..36 (H3C AMS 3H), 254 (external / Ext-L), or 255 (Ext-R)"
+        )
 
     result = await db.execute(select(Printer).where(Printer.id == printer_id))
     printer = result.scalar_one_or_none()
@@ -4886,11 +4963,11 @@ async def ams_unload(
 
     provider = str(getattr(printer, "provider", "") or "").lower()
     if provider in {"klipper", "mainsail", "fluidd"}:
-        success = client.ams_unload_filament(tray_id)
+        success = await run_client_call(client, client.ams_unload_filament, tray_id)
     elif tray_id is not None:
-        success = client.ams_unload_filament(tray_id)
+        success = await run_client_call(client, client.ams_unload_filament, tray_id)
     else:
-        success = client.ams_unload_filament()
+        success = await run_client_call(client, client.ams_unload_filament)
     if not success:
         model = str(getattr(printer, "model", "") or "").lower()
         if (
@@ -4914,6 +4991,12 @@ async def ams_unload(
     if tray_id is not None and provider in {"klipper", "mainsail", "fluidd"}:
         target = f"CFS T{tray_id // 4 + 1} slot {tray_id % 4 + 1}"
         return {"success": True, "message": f"Unloading filament from {target} initiated successfully"}
+    if has_ams3h(printer.model):
+        # The AMS 3H can't rewind: the printer retracts, the rest is pulled by hand.
+        return {
+            "success": True,
+            "message": "Unloading filament. The AMS 3H can't rewind: pull the filament out of the slot by hand.",
+        }
     return {"success": True, "message": "Unloading filament initiated successfully"}
 
 

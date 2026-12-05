@@ -14,6 +14,7 @@ import {
   compareSortKeys,
 } from '../utils/amsHelpers';
 import type { PrinterStatus, SlotSpoolIdentity, SpoolAssignment } from '../api/client';
+import { RACK_EXTERNAL_MIN, externalSlotIndex, externalTrayId, isAms3hUnit, rackExternalLabel } from '../utils/trayIds';
 
 /** Global-tray-id → the identity of the spool Bambuddy has bound to that slot. */
 export type SlotSpoolIdentities = Map<number, SlotSpoolIdentity>;
@@ -87,9 +88,14 @@ export function buildLoadedFilaments(
     ? slotSpoolsOrAssignments
     : assignmentsToSlotSpools(assignments, printerId);
 
+  // An H3C lists one external input per hotend (247-255) on its one extruder:
+  // several vt_trays there do not mean two nozzles.
+  const isRackPrinter =
+    (printerStatus?.ams ?? []).some((unit) => isAms3hUnit(unit))
+    || (printerStatus?.vt_tray ?? []).some((vt) => (vt.id ?? 254) >= RACK_EXTERNAL_MIN && (vt.id ?? 254) < 254);
   const hasDualNozzle =
     Boolean(printerStatus?.nozzles?.[1]?.nozzle_diameter)
-    || (printerStatus?.vt_tray?.length ?? 0) > 1;
+    || (!isRackPrinter && (printerStatus?.vt_tray?.length ?? 0) > 1);
 
   // Add filaments from all AMS units (regular and HT)
   const hasAms = (printerStatus?.ams?.length ?? 0) > 0;
@@ -124,8 +130,8 @@ export function buildLoadedFilaments(
     });
   });
 
-  // Add external spool(s) if loaded and printer has no AMS.
-  if (!hasAms) {
+  // Add external spool(s) if loaded and printer has no AMS (or is an H3C rack printer).
+  if (!hasAms || isRackPrinter) {
     for (const extTray of printerStatus?.vt_tray ?? []) {
       if (extTray.tray_type) {
         const color = normalizeColor(extTray.tray_color);
@@ -137,10 +143,12 @@ export function buildLoadedFilaments(
           color,
           colorName: identity?.color_name?.trim() || getColorName(color, extTray.tray_sub_brands),
           amsId: -1,
-          trayId: trayId - 254,
+          trayId: externalSlotIndex(trayId),
           isHt: false,
           isExternal: true,
-          label: hasDualExternal ? (trayId === 254 ? 'Ext-L' : 'Ext-R') : 'External',
+          label: isRackPrinter
+            ? rackExternalLabel(trayId)
+            : hasDualExternal ? (trayId === 254 ? 'Ext-L' : 'Ext-R') : 'External',
           globalTrayId: trayId,
           trayInfoIdx: extTray.tray_info_idx || '',
           traySubBrands: extTray.tray_sub_brands || '',
@@ -172,7 +180,10 @@ export function buildLoadedFilaments(
       const remaining = spool.label_weight > 0
         ? Math.max(0, Math.round(((spool.label_weight - spool.weight_used) / spool.label_weight) * 100))
         : -1;
-      const trayLabel = assignment.tray_id === 1 ? 'Ext-R' : 'External';
+      const trayLabel =
+        assignment.tray_id >= 2 || isRackPrinter
+          ? rackExternalLabel(externalTrayId(assignment.tray_id))
+          : assignment.tray_id === 1 ? 'Ext-R' : 'External';
 
       filaments.push({
         type: spool.material || assignment.fingerprint_type || '',

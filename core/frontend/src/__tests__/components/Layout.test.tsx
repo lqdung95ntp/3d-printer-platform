@@ -129,7 +129,7 @@ describe('Layout', () => {
 
       render(<Layout />);
 
-      const logo = await waitFor(() => document.querySelector('aside img[alt="Printbuddy"]')) as HTMLImageElement;
+      const logo = await waitFor(() => document.querySelector('aside img[alt="BeE Printer Farm"]')) as HTMLImageElement;
       const logoLink = logo.closest('a');
       expect(logoLink).toBeInTheDocument();
       expect(logoLink).toHaveAttribute('href', '/');
@@ -193,7 +193,7 @@ describe('Layout', () => {
 
       render(<Layout />);
 
-      const logo = await waitFor(() => document.querySelector('img[alt="Printbuddy"]')) as HTMLImageElement;
+      const logo = await waitFor(() => document.querySelector('img[alt="BeE Printer Farm"]')) as HTMLImageElement;
       expect(logo).toBeInTheDocument();
       expect(logo.getAttribute('src')).toBe('/img/printbuddy_logo_dark.png');
       await waitFor(() => {
@@ -208,7 +208,7 @@ describe('Layout', () => {
 
       render(<Layout />);
 
-      const logo = await waitFor(() => document.querySelector('img[alt="Printbuddy"]')) as HTMLImageElement;
+      const logo = await waitFor(() => document.querySelector('img[alt="BeE Printer Farm"]')) as HTMLImageElement;
       expect(logo).toBeInTheDocument();
       expect(logo.getAttribute('src')).toBe('/img/printbuddy_logo_light.png');
       await waitFor(() => {
@@ -225,7 +225,7 @@ describe('Layout', () => {
 
       render(<Layout />);
 
-      const logo = await waitFor(() => document.querySelector('aside img[alt="Printbuddy"]')) as HTMLImageElement;
+      const logo = await waitFor(() => document.querySelector('aside img[alt="BeE Printer Farm"]')) as HTMLImageElement;
       expect(logo).toBeInTheDocument();
       expect(logo.getAttribute('src')).toBe('/img/printbuddy_icon_dark.png');
       expect(logo).toHaveClass('h-8', 'w-8');
@@ -239,7 +239,7 @@ describe('Layout', () => {
 
       render(<Layout />);
 
-      const logo = await waitFor(() => document.querySelector('img[alt="Printbuddy"]')) as HTMLImageElement;
+      const logo = await waitFor(() => document.querySelector('img[alt="BeE Printer Farm"]')) as HTMLImageElement;
       expect(logo).toBeInTheDocument();
       expect(logo.getAttribute('src')).toBe('/api/hassio_ingress/test-token/img/printbuddy_logo_dark.png');
       await waitFor(() => {

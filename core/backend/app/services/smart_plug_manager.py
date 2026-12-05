@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,16 +20,130 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Background polling & in-memory status cache settings
+STATUS_POLL_INTERVAL = 10.0  # Seconds between background polls
+STATUS_CACHE_TTL = 25.0  # Max age for cached status served to UI
+DB_STATE_SYNC_INTERVAL = 60.0  # Min seconds between DB last_checked writes when state is unchanged
+STATUS_POLL_CONCURRENCY = 10  # Max concurrent device HTTP polls
+
+
+@dataclass
+class CachedPlugStatus:
+    """In-memory cached status for a smart plug."""
+
+    status: dict[str, Any]
+    updated_at: float  # time.monotonic()
+    fingerprint: tuple[Any, ...]
+
 
 class SmartPlugManager:
-    """Manages smart plug automation and delayed turn-off."""
+    """Manages smart plug automation, status caching, and delayed turn-off."""
 
     def __init__(self):
         self._pending_off: dict[int, asyncio.Task] = {}  # plug_id -> task
         self._loop: asyncio.AbstractEventLoop | None = None
         self._scheduler_task: asyncio.Task | None = None
         self._snapshot_task: asyncio.Task | None = None
+        self._status_poll_task: asyncio.Task | None = None
+        self._refresh_tasks: dict[int, asyncio.Task] = {}  # plug_id -> ad-hoc refresh task
+        self._status_cache: dict[int, CachedPlugStatus] = {}  # plug_id -> cached status
         self._last_schedule_check: dict[int, str] = {}  # plug_id -> "HH:MM" last executed
+
+    @staticmethod
+    def _plug_fingerprint(plug: "SmartPlug") -> tuple[Any, ...]:
+        """Return a config fingerprint so cache invalidates if plug settings or ID reuse change."""
+        return (
+            plug.plug_type,
+            plug.ip_address,
+            plug.ha_entity_id,
+            plug.ha_power_entity,
+            plug.ha_energy_today_entity,
+            plug.ha_energy_total_entity,
+            plug.rest_status_url,
+            plug.rest_power_url,
+            plug.rest_energy_url,
+        )
+
+    def get_cached_status(self, plug: "SmartPlug", max_age: float = STATUS_CACHE_TTL) -> dict[str, Any] | None:
+        """Return cached status dict for a plug if fresh and matching its current config."""
+        entry = self._status_cache.get(plug.id)
+        if entry is None:
+            return None
+        if entry.fingerprint != self._plug_fingerprint(plug):
+            self._status_cache.pop(plug.id, None)
+            return None
+        if (time.monotonic() - entry.updated_at) > max_age:
+            return None
+        return entry.status
+
+    def set_cached_status(self, plug: "SmartPlug", status: dict[str, Any]) -> None:
+        """Store a plug's status in the in-memory cache."""
+        self._status_cache[plug.id] = CachedPlugStatus(
+            status=status,
+            updated_at=time.monotonic(),
+            fingerprint=self._plug_fingerprint(plug),
+        )
+
+    def update_cached_state(self, plug: "SmartPlug", state: str | None) -> None:
+        """Immediately update cached ON/OFF state after a control action (or invalidate on toggle)."""
+        if state is None:
+            self._status_cache.pop(plug.id, None)
+            return
+        entry = self._status_cache.get(plug.id)
+        if entry is not None and entry.fingerprint == self._plug_fingerprint(plug):
+            updated = dict(entry.status)
+            updated["state"] = state
+            updated["reachable"] = True
+            if state == "OFF" and isinstance(updated.get("energy"), dict):
+                energy = dict(updated["energy"])
+                if energy.get("power") is not None:
+                    energy["power"] = 0.0
+                updated["energy"] = energy
+            entry.status = updated
+            entry.updated_at = time.monotonic()
+        else:
+            self.set_cached_status(
+                plug,
+                {
+                    "state": state,
+                    "reachable": True,
+                    "device_name": None,
+                    "energy": None,
+                },
+            )
+
+    def invalidate_status_cache(self, plug_id: int | None = None) -> None:
+        """Invalidate cached status for one plug or all plugs."""
+        if plug_id is None:
+            self._status_cache.clear()
+        else:
+            self._status_cache.pop(plug_id, None)
+
+    def schedule_status_refresh(self, plug_id: int, delay: float = 0.0) -> None:
+        """Schedule a non-blocking background refresh for a single plug."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        existing = self._refresh_tasks.get(plug_id)
+        if existing and not existing.done():
+            existing.cancel()
+
+        async def _run():
+            try:
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                await self.poll_plugs_by_ids([plug_id])
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                logger.debug("Background refresh failed for plug %s: %s", plug_id, e)
+            finally:
+                if self._refresh_tasks.get(plug_id) is asyncio.current_task():
+                    self._refresh_tasks.pop(plug_id, None)
+
+        self._refresh_tasks[plug_id] = loop.create_task(_run())
 
     async def get_service_for_plug(self, plug: "SmartPlug", db: AsyncSession | None = None):
         """Get the appropriate service for the plug type.
@@ -73,6 +189,9 @@ class SmartPlugManager:
         if self._snapshot_task is None:
             self._snapshot_task = asyncio.create_task(self._snapshot_loop())
             logger.info("Smart plug energy snapshot loop started")
+        if self._status_poll_task is None:
+            self._status_poll_task = asyncio.create_task(self._status_poll_loop())
+            logger.info("Smart plug status polling loop started")
 
     def stop_scheduler(self):
         """Stop the background scheduler."""
@@ -84,6 +203,190 @@ class SmartPlugManager:
             self._snapshot_task.cancel()
             self._snapshot_task = None
             logger.info("Smart plug energy snapshot loop stopped")
+        if self._status_poll_task:
+            self._status_poll_task.cancel()
+            self._status_poll_task = None
+            logger.info("Smart plug status polling loop stopped")
+        for task in list(self._refresh_tasks.values()):
+            task.cancel()
+        self._refresh_tasks.clear()
+
+    async def _status_poll_loop(self):
+        """Background loop that polls all enabled smart plugs concurrently.
+
+        Populates the in-memory status cache so page refreshes and API status
+        reads return immediately instead of waiting for live device HTTP calls.
+        """
+        await asyncio.sleep(2)
+        while True:
+            try:
+                await self.poll_all_plugs()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error("Error in smart plug status poll loop: %s", e)
+            await asyncio.sleep(STATUS_POLL_INTERVAL)
+
+    async def poll_all_plugs(self) -> None:
+        """Poll all enabled smart plugs concurrently and update the status cache."""
+        from backend.app.core.database import async_session
+        from backend.app.models.smart_plug import SmartPlug
+
+        async with async_session() as db:
+            result = await db.execute(select(SmartPlug).where(SmartPlug.enabled.is_(True)))
+            plugs = list(result.scalars().all())
+            if not plugs:
+                return
+            if any(p.plug_type == "homeassistant" for p in plugs):
+                await self._configure_ha_service(db)
+            db.expunge_all()
+
+        await self._poll_plugs(plugs)
+
+    async def poll_plugs_by_ids(self, plug_ids: list[int]) -> None:
+        """Poll specific smart plugs concurrently and update the status cache."""
+        if not plug_ids:
+            return
+        from backend.app.core.database import async_session
+        from backend.app.models.smart_plug import SmartPlug
+
+        async with async_session() as db:
+            result = await db.execute(select(SmartPlug).where(SmartPlug.id.in_(plug_ids)))
+            plugs = list(result.scalars().all())
+            if not plugs:
+                return
+            if any(p.plug_type == "homeassistant" for p in plugs):
+                await self._configure_ha_service(db)
+            db.expunge_all()
+
+        await self._poll_plugs(plugs)
+
+    async def _poll_single_plug(self, plug: "SmartPlug", semaphore: asyncio.Semaphore) -> tuple[int, dict[str, Any]] | None:
+        """Poll a single plug over the network (or MQTT memory) and update cache."""
+        async with semaphore:
+            try:
+                if plug.plug_type == "mqtt":
+                    from backend.app.services.mqtt_relay import mqtt_relay
+
+                    data = mqtt_relay.smart_plug_service.get_plug_data(plug.id)
+                    is_reachable = mqtt_relay.smart_plug_service.is_reachable(plug.id)
+                    if data:
+                        energy_dict = None
+                        if data.power is not None or data.energy is not None:
+                            energy_dict = {
+                                "power": data.power,
+                                "today": data.energy,
+                            }
+                        status_dict: dict[str, Any] = {
+                            "state": data.state,
+                            "reachable": is_reachable,
+                            "device_name": None,
+                            "energy": energy_dict,
+                        }
+                    else:
+                        status_dict = {
+                            "state": None,
+                            "reachable": False,
+                            "device_name": None,
+                            "energy": None,
+                        }
+                    self.set_cached_status(plug, status_dict)
+                    return plug.id, status_dict
+
+                if plug.plug_type == "homeassistant":
+                    service = homeassistant_service
+                elif plug.plug_type == "rest":
+                    service = rest_smart_plug_service
+                else:
+                    service = tasmota_service
+
+                status = await service.get_status(plug)
+                energy_dict = None
+                if status.get("reachable"):
+                    energy = await service.get_energy(plug)
+                    if energy:
+                        energy_dict = energy
+
+                status_dict = {
+                    "state": status.get("state"),
+                    "reachable": bool(status.get("reachable")),
+                    "device_name": status.get("device_name"),
+                    "energy": energy_dict,
+                }
+                self.set_cached_status(plug, status_dict)
+                return plug.id, status_dict
+            except Exception as e:
+                logger.debug("Background poll failed for plug %s (%s): %s", plug.id, plug.name, e)
+                return None
+
+    async def _poll_plugs(self, plugs: list["SmartPlug"]) -> None:
+        """Poll a batch of detached SmartPlug instances concurrently and persist changed state."""
+        if not plugs:
+            return
+
+        semaphore = asyncio.Semaphore(STATUS_POLL_CONCURRENCY)
+        results = await asyncio.gather(
+            *(self._poll_single_plug(plug, semaphore) for plug in plugs),
+            return_exceptions=True,
+        )
+
+        # Persist state changes / periodic last_checked + evaluate power alerts in one DB session
+        now = datetime.now(timezone.utc)
+        plug_by_id = {p.id: p for p in plugs}
+        updates: dict[int, dict[str, Any]] = {}
+        alert_checks: list[tuple[int, float]] = []
+
+        for res in results:
+            if isinstance(res, Exception) or res is None:
+                continue
+            plug_id, status_dict = res
+            plug = plug_by_id.get(plug_id)
+            if not plug:
+                continue
+
+            if status_dict.get("reachable"):
+                state_changed = plug.last_state != status_dict.get("state")
+                last_checked = plug.last_checked
+                if last_checked is not None and last_checked.tzinfo is None:
+                    last_checked = last_checked.replace(tzinfo=timezone.utc)
+                stale_check = last_checked is None or (now - last_checked).total_seconds() >= DB_STATE_SYNC_INTERVAL
+                if state_changed or stale_check:
+                    updates[plug_id] = status_dict
+
+            energy = status_dict.get("energy")
+            if plug.power_alert_enabled and isinstance(energy, dict) and energy.get("power") is not None:
+                alert_checks.append((plug_id, float(energy["power"])))
+
+        if not updates and not alert_checks:
+            return
+
+        from backend.app.api.routes.smart_plugs import check_power_alerts
+        from backend.app.core.database import async_session
+        from backend.app.models.smart_plug import SmartPlug
+
+        target_ids = list(set(updates.keys()) | {pid for pid, _ in alert_checks})
+        try:
+            async with async_session() as db:
+                db_result = await db.execute(select(SmartPlug).where(SmartPlug.id.in_(target_ids)))
+                db_plugs = {p.id: p for p in db_result.scalars().all()}
+
+                dirty = False
+                for plug_id, status_dict in updates.items():
+                    db_plug = db_plugs.get(plug_id)
+                    if db_plug is not None:
+                        db_plug.last_state = status_dict.get("state")
+                        db_plug.last_checked = now
+                        dirty = True
+
+                if dirty:
+                    await db.commit()
+
+                for plug_id, power_w in alert_checks:
+                    db_plug = db_plugs.get(plug_id)
+                    if db_plug is not None:
+                        await check_power_alerts(db_plug, power_w, db)
+        except Exception as e:
+            logger.debug("Failed to persist polled smart plug states: %s", e)
 
     async def _schedule_loop(self):
         """Background loop that checks scheduled on/off times every minute."""
