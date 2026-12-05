@@ -36,6 +36,16 @@ Mở PowerShell và dán lệnh sau:
 irm https://raw.githubusercontent.com/lqdung95ntp/3d-printer-platform/main/install.ps1 | iex
 ```
 
+### Dành cho Điện thoại Android (Termux — Không cần Root, Không cần Docker)
+Tận dụng điện thoại Android cũ (chip 64-bit ARM64, RAM ≥ 3GB, Android 8+) làm Server chạy trọn bộ **Core + Pro**:
+1. Cài đặt ứng dụng **Termux** bản `arm64-v8a` từ [F-Droid](https://f-droid.org/packages/com.termux/) hoặc [GitHub Releases](https://github.com/termux/termux-app/releases) *(không dùng bản cũ trên CH Play)*.
+2. Mở Termux và dán lệnh sau:
+```bash
+curl -fsSL https://raw.githubusercontent.com/lqdung95ntp/3d-printer-platform/main/install-android.sh | bash
+```
+- **Quản lý server trên Termux**: `bee status` | `bee start` | `bee stop` | `bee restart` | `bee logs` | `bee update`
+- **Mẹo chạy 24/7**: Tắt tối ưu hóa pin cho Termux trong Cài đặt Android và cài thêm **Termux:Boot** (F-Droid) để tự khởi động khi bật máy.
+
 Sau khi hoàn tất, mở trình duyệt web và truy cập:
 **`http://localhost:8000`** (hoặc `http://<IP-của-máy>:8000`)
 
