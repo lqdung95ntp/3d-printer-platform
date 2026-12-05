@@ -312,20 +312,29 @@ def extract_layer(blob_path: str, rootfs: str) -> None:
                     except OSError:
                         pass
 
-    # Pass 3: Apply hardlinks (fallback to copy if Android denies hardlink)
+    # Pass 3: Apply hardlinks (Termux Python omits os.link on Android -> fallback to copy)
     for link_rel, dest in hardlinks:
         src_path = resolve_inside_rootfs(rootfs, link_rel, follow_last=False)
         if not os.path.lexists(src_path):
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         force_remove(dest)
-        try:
-            os.link(src_path, dest)
-        except OSError:
+        linked = False
+        if hasattr(os, "link"):
+            try:
+                os.link(src_path, dest)
+                linked = True
+            except (OSError, AttributeError):
+                pass
+        if not linked:
             if os.path.islink(src_path):
                 os.symlink(os.readlink(src_path), dest)
             elif os.path.isfile(src_path):
-                shutil.copy2(src_path, dest)
+                try:
+                    shutil.copy2(src_path, dest)
+                except OSError:
+                    shutil.copyfile(src_path, dest)
+                make_writable(dest)
 
 
 def pull_image(repo: str, tag: str, target_dir: str, cache_dir: str) -> None:
