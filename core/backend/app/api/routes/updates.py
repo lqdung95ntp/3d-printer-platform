@@ -121,6 +121,42 @@ def _is_ha_addon() -> bool:
     return bool(os.environ.get("SUPERVISOR_TOKEN"))
 
 
+def _is_termux_environment() -> bool:
+    """Detect if running inside the Termux Android proot runtime.
+
+    The official Android installer (`install-android.sh`) runs extracted OCI
+    images inside Termux `proot` without Docker daemon or git. Older installs
+    may not export `BEE_RUNTIME=termux`, so we also check mountinfo and the
+    OCI container entrypoint sentinel paired with Android/Termux hints.
+    """
+    if os.environ.get("BEE_RUNTIME", "").strip().lower() == "termux":
+        return True
+    if os.environ.get("TERMUX_VERSION"):
+        return True
+    if os.environ.get("PREFIX", "").startswith("/data/data/com.termux"):
+        return True
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="ignore") as f:
+            if "com.termux" in f.read():
+                return True
+    except OSError:
+        pass
+    if (
+        not _is_docker_environment()
+        and os.path.isfile("/usr/local/bin/docker-entrypoint.sh")
+        and not (settings.app_dir / ".git" / "objects").is_dir()
+    ):
+        if os.environ.get("BEE_DEVICE_ID", "").startswith("BEE-DEV-"):
+            return True
+        try:
+            with open("/proc/version", encoding="utf-8", errors="ignore") as f:
+                if "android" in f.read().lower():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
 # Mount points the shipped compose file gives Printbuddy. Only these are
 # consulted when guessing the compose directory — an arbitrary bind mount
 # (a NAS share, an external library root) says nothing about where the
@@ -619,8 +655,11 @@ async def check_for_updates(
 
             is_docker = _is_docker_environment()
             is_ha_addon = _is_ha_addon()
+            is_termux = _is_termux_environment()
             if is_ha_addon:
                 update_method = "ha_addon"
+            elif is_termux:
+                update_method = "termux"
             elif is_docker:
                 update_method = "docker"
             else:
@@ -635,6 +674,7 @@ async def check_for_updates(
                 "published_at": published_at,
                 "is_docker": is_docker,
                 "is_ha_addon": is_ha_addon,
+                "is_termux": is_termux,
                 "update_method": update_method,
                 "compose_dir_detected": _detect_compose_dir() if (is_docker or update_method == "docker") else None,
             }
@@ -1251,6 +1291,16 @@ async def apply_update(
                 "Bee Platform is running as a Home Assistant add-on. "
                 "Updates are managed by the Home Assistant Supervisor "
                 "(Settings → Add-ons → Update)."
+            ),
+        }
+    if _is_termux_environment():
+        return {
+            "success": False,
+            "is_termux": True,
+            "message": (
+                "BeE Printer Platform is running on Android (Termux) using OCI rootfs images "
+                "and cannot be updated via git. Please run 'bee update' in Termux or enable "
+                "the Termux self-updater."
             ),
         }
     if _is_docker_environment():

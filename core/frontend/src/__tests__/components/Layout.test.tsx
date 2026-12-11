@@ -197,7 +197,7 @@ describe('Layout', () => {
       expect(logo).toBeInTheDocument();
       expect(logo.getAttribute('src')).toBe('/img/printbuddy_logo_dark.png');
       await waitFor(() => {
-        expect(document.head.querySelector('link[rel="icon"][sizes="32x32"]')).toHaveAttribute('href', '/img/favicon-32x32-dark.png');
+        expect(document.head.querySelector('link[rel="icon"][sizes="32x32"]')).toHaveAttribute('href', '/img/favicon-32x32-dark.png?v=bee2');
       });
     });
 
@@ -212,7 +212,7 @@ describe('Layout', () => {
       expect(logo).toBeInTheDocument();
       expect(logo.getAttribute('src')).toBe('/img/printbuddy_logo_light.png');
       await waitFor(() => {
-        expect(document.head.querySelector('link[rel="icon"][sizes="32x32"]')).toHaveAttribute('href', '/img/favicon-32x32.png');
+        expect(document.head.querySelector('link[rel="icon"][sizes="32x32"]')).toHaveAttribute('href', '/img/favicon-32x32.png?v=bee2');
       });
     });
 
@@ -245,7 +245,7 @@ describe('Layout', () => {
       await waitFor(() => {
         expect(document.head.querySelector('link[rel="icon"][sizes="32x32"]')).toHaveAttribute(
           'href',
-          '/api/hassio_ingress/test-token/img/favicon-32x32-dark.png'
+          '/api/hassio_ingress/test-token/img/favicon-32x32-dark.png?v=bee2'
         );
       });
     });

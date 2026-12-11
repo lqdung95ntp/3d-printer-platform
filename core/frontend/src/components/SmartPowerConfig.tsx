@@ -43,6 +43,7 @@ export function SmartPowerConfig({
 	const [idleMinutes, setIdleMinutes] = useState(30);
 	const [prewakeMinutes, setPrewakeMinutes] = useState(3);
 	const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
+	const [toggleLoadingId, setToggleLoadingId] = useState<number | null>(null);
 
 	// Query Smart Power telemetry
 	const { data: spStatus, refetch } = useQuery<SmartPowerStatusResponse>({
@@ -76,7 +77,14 @@ export function SmartPowerConfig({
 			);
 		},
 		onError: (err: any) => {
-			showToast(err.message || "Failed to save settings", "error");
+			showToast(
+				err.message ||
+					t(
+						"settings.smartPower.saveFailed",
+						"Failed to save settings",
+					),
+				"error",
+			);
 		},
 	});
 
@@ -101,17 +109,30 @@ export function SmartPowerConfig({
 			openUpgradeModal("Smart Power");
 			return;
 		}
+		setToggleLoadingId(printerId);
 		try {
 			await updatePrinterSmartPowerConfig(printerId, {
 				enabled: !currentlyEnabled,
 			});
-			refetch();
-			showToast("Updated printer configuration", "success");
+			await refetch();
+			showToast(
+				t(
+					"settings.smartPower.printerConfigUpdated",
+					"Updated printer configuration",
+				),
+				"success",
+			);
 		} catch (err: any) {
 			showToast(
-				err.message || "Failed to update printer config",
+				err.message ||
+					t(
+						"settings.smartPower.printerConfigFailed",
+						"Failed to update printer configuration",
+					),
 				"error",
 			);
+		} finally {
+			setToggleLoadingId(null);
 		}
 	};
 
@@ -218,7 +239,10 @@ export function SmartPowerConfig({
 						{spStatus?.running && (
 							<span className="flex items-center gap-1.5 text-xs text-emerald-400 font-medium bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30">
 								<span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-								Engine Active
+								{t(
+									"settings.smartPower.engineActive",
+									"Engine Active",
+								)}
 							</span>
 						)}
 					</div>
@@ -375,6 +399,8 @@ export function SmartPowerConfig({
 									printerCfg?.enabled !== false;
 								const isPowerActionPending =
 									actionLoadingId === printer.id;
+								const isTogglePending =
+									toggleLoadingId === printer.id;
 
 								return (
 									<div
@@ -392,15 +418,22 @@ export function SmartPowerConfig({
 														"Bambu Lab"}
 													)
 												</span>
-												{isPrinterEnabled ? (
-													<span className="text-[10px] text-emerald-400 font-semibold bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/20">
-														Auto-Off ON
-													</span>
-												) : (
-													<span className="text-[10px] text-bambu-gray bg-bambu-dark-tertiary px-1.5 py-0.2 rounded">
-														Disabled
-													</span>
-												)}
+												{plug &&
+													(isPrinterEnabled ? (
+														<span className="text-[10px] text-emerald-400 font-semibold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
+															{t(
+																"settings.smartPower.autoOffOn",
+																"Auto-Off ON",
+															)}
+														</span>
+													) : (
+														<span className="text-[10px] text-bambu-gray bg-bambu-dark-tertiary px-1.5 py-0.5 rounded">
+															{t(
+																"settings.smartPower.disabled",
+																"Disabled",
+															)}
+														</span>
+													))}
 											</div>
 
 											<div className="flex flex-wrap items-center gap-3 text-xs text-bambu-gray">
@@ -498,31 +531,75 @@ export function SmartPowerConfig({
 															"Power Off",
 														)}
 													</Button>
+													<div className="hidden sm:block h-5 w-px bg-bambu-dark-tertiary/60 mx-1" />
 												</>
 											)}
 
-											<Button
-												variant="ghost"
-												size="sm"
-												disabled={!isPro}
-												onClick={() =>
-													handleTogglePrinter(
-														printer.id,
-														isPrinterEnabled,
-													)
+											<label
+												className={`inline-flex items-center gap-2.5 select-none ${
+													!isPro ||
+													!plug ||
+													isTogglePending
+														? "opacity-50 cursor-not-allowed"
+														: "cursor-pointer"
+												}`}
+												title={
+													!plug
+														? t(
+																"settings.smartPower.noPlugAssigned",
+																"No Smart Plug linked",
+															)
+														: isPrinterEnabled
+															? t(
+																	"settings.smartPower.disablePrinter",
+																	"Disable Smart Power",
+																)
+															: t(
+																	"settings.smartPower.enablePrinter",
+																	"Enable Smart Power",
+																)
 												}
-												className="text-xs text-bambu-gray hover:text-white"
 											>
-												{isPrinterEnabled
-													? t(
-															"settings.smartPower.disablePrinter",
-															"Disable Smart Power",
-														)
-													: t(
-															"settings.smartPower.enablePrinter",
-															"Enable Smart Power",
+												<span className="text-xs text-bambu-gray whitespace-nowrap">
+													{t(
+														"settings.smartPower.toggleLabel",
+														"Smart Power",
+													)}
+												</span>
+												<div className="relative inline-flex items-center">
+													<input
+														type="checkbox"
+														checked={Boolean(
+															plug &&
+																isPrinterEnabled,
 														)}
-											</Button>
+														disabled={
+															!isPro ||
+															!plug ||
+															isTogglePending
+														}
+														onChange={() =>
+															handleTogglePrinter(
+																printer.id,
+																isPrinterEnabled,
+															)
+														}
+														aria-label={
+															isPrinterEnabled
+																? t(
+																		"settings.smartPower.disablePrinter",
+																		"Disable Smart Power",
+																	)
+																: t(
+																		"settings.smartPower.enablePrinter",
+																		"Enable Smart Power",
+																	)
+														}
+														className="sr-only peer"
+													/>
+													<div className="w-9 h-5 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-500"></div>
+												</div>
+											</label>
 										</div>
 									</div>
 								);

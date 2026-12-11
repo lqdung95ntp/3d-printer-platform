@@ -1268,15 +1268,18 @@ export function SettingsPage() {
 			},
 		});
 
-	// Detect container restart during Watchtower self-update:
-	// - Network / 502 / 503 error while polling means Watchtower is restarting Core.
-	// - 404 for an in-memory wt_* job means the freshly recreated container is already up!
+	// Detect container/service restart during Watchtower or Termux self-update:
+	// - Network / 502 / 503 error while polling means Watchtower or Termux updater is restarting Core.
+	// - 404 for an in-memory job means the freshly restarted service is already up!
 	useEffect(() => {
 		if (!selfUpdateJobId || !selfUpdateJobError) return;
 		const isWatchtowerJob =
 			selfUpdateJobId.startsWith("wt_") ||
 			selfUpdateStatus?.mode === "watchtower";
-		if (!isWatchtowerJob) return;
+		const isTermuxJob =
+			selfUpdateJobId.startsWith("termux_") ||
+			selfUpdateStatus?.health?.service === "bee-termux-updater";
+		if (!isWatchtowerJob && !isTermuxJob) return;
 
 		if (
 			selfUpdateJobError instanceof ApiError &&
@@ -1297,12 +1300,13 @@ export function SettingsPage() {
 			return;
 		}
 
-		// Container is restarting — switch to reconnect polling
+		// Core is restarting — switch to reconnect polling
 		setSelfUpdateRestarting(true);
 	}, [
 		queryClient,
 		selfUpdateJobError,
 		selfUpdateJobId,
+		selfUpdateStatus?.health?.service,
 		selfUpdateStatus?.mode,
 		showToast,
 		t,
@@ -1353,6 +1357,9 @@ export function SettingsPage() {
 			queryClient.invalidateQueries({ queryKey: ["updateCheck"] });
 			if (selfUpdateJobId?.startsWith("wt_")) {
 				setSelfUpdateJobId(null);
+			} else if (selfUpdateJobId?.startsWith("termux_")) {
+				setSelfUpdateJobId(null);
+				window.setTimeout(() => window.location.reload(), 1500);
 			}
 		} else if (selfUpdateJob?.status === "failed") {
 			showToast(
@@ -1692,7 +1699,7 @@ export function SettingsPage() {
 	const applyUpdateMutation = useMutation({
 		mutationFn: api.applyUpdate,
 		onSuccess: (data) => {
-			if (data.is_ha_addon || data.is_docker) {
+			if (data.is_ha_addon || data.is_docker || data.is_termux) {
 				showToast(data.message, "error");
 			} else {
 				refetchUpdateStatus();
@@ -1722,10 +1729,15 @@ export function SettingsPage() {
 
 	const handleSelfUpdate = () => {
 		const confirmed = window.confirm(
-			t(
-				"settings.selfUpdateConfirm",
-				"BeE Printer Platform will pull the latest update image and restart the containers. The interface may disconnect for 30–90 seconds. Continue?",
-			),
+			updateCheck?.is_termux
+				? t(
+						"settings.selfUpdateTermuxConfirm",
+						"BeE Printer Platform will download the latest Core & Pro images and restart on Termux. The interface may disconnect for 1–3 minutes. Continue?",
+					)
+				: t(
+						"settings.selfUpdateConfirm",
+						"BeE Printer Platform will pull the latest update image and restart the containers. The interface may disconnect for 30–90 seconds. Continue?",
+					),
 		);
 		if (confirmed) {
 			setSelfUpdateRestarting(false);
@@ -5368,7 +5380,8 @@ export function SettingsPage() {
 																	)}
 																</p>
 															</div>
-														) : updateCheck?.is_docker ? (
+														) : updateCheck?.is_docker ||
+														  updateCheck?.is_termux ? (
 															<div className="mt-3 p-3 bg-bambu-dark-tertiary rounded-lg">
 																{selfUpdateRestarting ? (
 																	<div className="flex items-center gap-2 text-sm text-bambu-gray">
@@ -5440,16 +5453,21 @@ export function SettingsPage() {
 																) : selfUpdateStatus?.available ? (
 																	<div>
 																		<p className="text-sm text-bambu-gray mb-3">
-																			{selfUpdateStatus.mode ===
-																			"watchtower"
+																			{updateCheck?.is_termux
 																				? t(
-																						"settings.selfUpdateWatchtowerAvailable",
-																						"Watchtower self-update is active. Clicking Update now will pull the latest Docker images (Core & Pro) and restart containers automatically.",
+																						"settings.selfUpdateTermuxAvailable",
+																						"Termux self-update is active. Clicking Update now will pull the latest ARM64 images (Core & Pro) and restart BeE automatically.",
 																					)
-																				: t(
-																						"settings.selfUpdateAvailable",
-																						"Self-update is enabled. BeE Printer Platform will pull the newest Docker image and restart this container.",
-																					)}
+																				: selfUpdateStatus.mode ===
+																					  "watchtower"
+																					? t(
+																							"settings.selfUpdateWatchtowerAvailable",
+																							"Watchtower self-update is active. Clicking Update now will pull the latest Docker images (Core & Pro) and restart containers automatically.",
+																						)
+																					: t(
+																							"settings.selfUpdateAvailable",
+																							"Self-update is enabled. BeE Printer Platform will pull the newest Docker image and restart this container.",
+																						)}
 																		</p>
 																		<Button
 																			className="mt-1"
@@ -5470,6 +5488,33 @@ export function SettingsPage() {
 																				"Update now",
 																			)}
 																		</Button>
+																	</div>
+																) : updateCheck?.is_termux ? (
+																	<div>
+																		<p className="text-sm text-bambu-gray mb-2">
+																			{t(
+																				"settings.updateViaTermux",
+																				"Update this Android (Termux) installation by running the following command in Termux:",
+																			)}
+																		</p>
+																		<div className="flex items-start gap-1">
+																			<code className="flex-1 block text-xs bg-bambu-dark p-2 rounded text-bambu-green font-mono break-all select-all">
+																				bee update
+																			</code>
+																			<CopyButton
+																				value="bee update"
+																				titleKey="settings.copyUpdateCommand"
+																				copiedTitleKey="printers.copied"
+																				className="ml-0 p-2 rounded hover:bg-bambu-dark text-bambu-gray hover:text-white transition-colors flex-shrink-0"
+																				iconClassName="w-4 h-4"
+																			/>
+																		</div>
+																		<p className="text-xs text-bambu-gray mt-2">
+																			{t(
+																				"settings.updateViaTermuxHint",
+																				"To enable 1-click updates from this page on Termux, re-run install-android.sh (all data and licenses are preserved).",
+																			)}
+																		</p>
 																	</div>
 																) : (
 																	<div>

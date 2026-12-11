@@ -2726,12 +2726,20 @@ export default {
 		updateAvailableVersion: "Đã có bản cập nhật: v{{version}}",
 		releaseNotes: "Ghi chú phát hành",
 		updateViaDocker: "Cập nhật qua Docker Compose:",
+		updateViaTermux:
+			"Cập nhật bản cài đặt Android (Termux) bằng cách chạy lệnh sau trong ứng dụng Termux:",
+		updateViaTermuxHint:
+			"Để bật cập nhật 1 chạm ngay trên giao diện web này, hãy chạy lại install-android.sh trong Termux (dữ liệu và bản quyền được giữ nguyên).",
 		selfUpdateAvailable:
 			"Tính năng tự cập nhật đã bật. BeE Printer Platform sẽ tải Docker image mới nhất và tự động khởi động lại container.",
 		selfUpdateWatchtowerAvailable:
 			"Watchtower đã sẵn sàng. Nhấn Cập nhật ngay để tự động tải Docker image mới nhất (Core & Pro) và khởi động lại hệ thống.",
+		selfUpdateTermuxAvailable:
+			"Tính năng tự cập nhật trên Termux đã sẵn sàng. Nhấn Cập nhật ngay để tự động tải bản ARM64 mới nhất (Core & Pro) và khởi động lại BeE.",
 		selfUpdateConfirm:
 			"BeE Printer Platform sẽ tải bản cập nhật mới nhất và khởi động lại container. Giao diện có thể tạm ngắt kết nối khoảng 30–90 giây. Tiếp tục?",
+		selfUpdateTermuxConfirm:
+			"BeE Printer Platform sẽ tải bản cập nhật Core & Pro mới nhất và khởi động lại trên Termux. Giao diện có thể tạm ngắt kết nối khoảng 1–3 phút. Tiếp tục?",
 		selfUpdateStarted: "Đã bắt đầu cập nhật",
 		selfUpdateCompleted:
 			"Đã hoàn tất lệnh cập nhật. BeE Printer Platform đang khởi động lại...",
@@ -3010,7 +3018,14 @@ export default {
 			powerOff: "Tắt nguồn",
 			enablePrinter: "Bật nguồn thông minh",
 			disablePrinter: "Tắt nguồn thông minh",
+			toggleLabel: "Nguồn thông minh",
+			autoOffOn: "Tự tắt: BẬT",
+			disabled: "Đã tắt",
+			engineActive: "Đang hoạt động",
 			saveSuccess: "Đã lưu thành công cài đặt Nguồn thông minh!",
+			saveFailed: "Không thể lưu cài đặt",
+			printerConfigUpdated: "Đã cập nhật cấu hình máy in",
+			printerConfigFailed: "Không thể cập nhật cấu hình máy in",
 		},
 	},
 

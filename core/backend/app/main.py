@@ -7573,7 +7573,8 @@ async def _serve_index_html(request: Request):
         replacements = {
             'src="/assets/': f'src="{ingress_base}/assets/',
             'href="/assets/': f'href="{ingress_base}/assets/',
-            'href="/manifest.json"': f'href="{ingress_base}/manifest.json"',
+            'href="/manifest.json': f'href="{ingress_base}/manifest.json',
+            'href="/favicon.ico': f'href="{ingress_base}/favicon.ico',
             'href="/img/': f'href="{ingress_base}/img/',
             'href="/icons/': f'href="{ingress_base}/icons/',
             'src="/sw-register.js"': f'src="{ingress_base}/sw-register.js"',
@@ -7617,6 +7618,11 @@ async def _serve_index_html(request: Request):
         html = re.sub(
             r'<link rel="apple-touch-startup-image"[^>]*>',
             f'<link rel="apple-touch-startup-image" href="{avatar_href}" data-farm-avatar="true" />',
+            html,
+        )
+        html = re.sub(
+            r'<link rel="shortcut icon"[^>]*>',
+            f'<link rel="shortcut icon" href="{avatar_favicon_href}" data-farm-avatar="true" />',
             html,
         )
         html = re.sub(
@@ -7731,6 +7737,28 @@ async def serve_manifest(request: Request):
             manifest_data["scope"] = f"{ingress_base}/"
 
     return JSONResponse(manifest_data, media_type="application/manifest+json")
+
+
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"])
+async def serve_favicon():
+    """Serve the BeE favicon.ico directly instead of falling through to SPA index.html."""
+    ico_file = app_settings.static_dir / "favicon.ico"
+    if ico_file.exists():
+        return FileResponse(
+            ico_file,
+            media_type="image/x-icon",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    png_file = app_settings.static_dir / "img" / "favicon-32x32.png"
+    if png_file.exists():
+        return FileResponse(
+            png_file,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    from fastapi import HTTPException as _HTTPException
+
+    raise _HTTPException(status_code=404, detail="Favicon not found")
 
 
 @app.api_route("/sw.js", methods=["GET", "HEAD"])

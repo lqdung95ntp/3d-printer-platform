@@ -53,6 +53,27 @@ class TestUpdatesAPI:
         assert "Docker Compose" not in result["message"]
 
     @pytest.mark.asyncio
+    async def test_apply_update_termux_rejection(self, async_client: AsyncClient):
+        """Termux Android runs OCI rootfs via proot (no git, no Docker daemon),
+        so /updates/apply must reject git updates and advise 'bee update'."""
+        with (
+            patch("backend.app.api.routes.updates._is_ha_addon", return_value=False),
+            patch("backend.app.api.routes.updates._is_termux_environment", return_value=True),
+            patch("backend.app.api.routes.updates._is_docker_environment", return_value=False),
+        ):
+            response = await async_client.post("/api/v1/updates/apply")
+        result = response.json()
+        assert result["success"] is False
+        assert result["is_termux"] is True
+        assert "bee update" in result["message"]
+
+    def test_is_termux_environment_via_env_var(self):
+        from backend.app.api.routes.updates import _is_termux_environment
+
+        with patch.dict("os.environ", {"BEE_RUNTIME": "termux"}, clear=False):
+            assert _is_termux_environment() is True
+
+    @pytest.mark.asyncio
     async def test_self_update_status_disabled_by_default(self, async_client: AsyncClient):
         with patch("backend.app.api.routes.updates.settings.self_update_enabled", False, create=True):
             response = await async_client.get("/api/v1/updates/self-update/status")

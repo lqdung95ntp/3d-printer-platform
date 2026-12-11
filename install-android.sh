@@ -337,7 +337,22 @@ def extract_layer(blob_path: str, rootfs: str) -> None:
                 make_writable(dest)
 
 
-def pull_image(repo: str, tag: str, target_dir: str, cache_dir: str) -> None:
+def activate_stage(target_dir: str) -> None:
+    staging_dir = target_dir + ".new"
+    backup_dir = target_dir + ".old"
+    if not os.path.exists(staging_dir):
+        raise RuntimeError(f"Staging directory not found: {staging_dir}")
+    if os.path.exists(backup_dir):
+        force_remove(backup_dir)
+    if os.path.exists(target_dir):
+        os.rename(target_dir, backup_dir)
+    os.rename(staging_dir, target_dir)
+    if os.path.exists(backup_dir):
+        force_remove(backup_dir)
+    print(f"    [OK] Đã kích hoạt rootfs tại: {target_dir}")
+
+
+def pull_image(repo: str, tag: str, target_dir: str, cache_dir: str, stage_only: bool = False) -> None:
     print(f"\n==> Đang kéo image: ghcr.io/{repo}:{tag} (linux/arm64)")
     token = get_token(repo)
     headers = {
@@ -407,30 +422,266 @@ def pull_image(repo: str, tag: str, target_dir: str, cache_dir: str) -> None:
     for rel in ("app/data", "app/logs", "tmp", "dev/shm"):
         os.makedirs(os.path.join(staging_dir, rel), exist_ok=True)
 
-    # Atomic swap
-    if os.path.exists(backup_dir):
-        force_remove(backup_dir)
-    if os.path.exists(target_dir):
-        os.rename(target_dir, backup_dir)
-    os.rename(staging_dir, target_dir)
-    if os.path.exists(backup_dir):
-        force_remove(backup_dir)
+    if stage_only:
+        print(f"    [OK] Đã chuẩn bị sẵn rootfs (staged) tại: {staging_dir}")
+        return
 
-    print(f"    [OK] Đã cài xong rootfs tại: {target_dir}")
+    # Atomic swap
+    activate_stage(target_dir)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--activate-stage":
+        activate_stage(sys.argv[2])
+        sys.exit(0)
     if len(sys.argv) < 5:
-        print("Usage: pull_oci.py <repo> <tag> <target_dir> <cache_dir>")
+        print("Usage: pull_oci.py <repo> <tag> <target_dir> <cache_dir> [--stage-only]")
+        print("       pull_oci.py --activate-stage <target_dir>")
         sys.exit(1)
-    pull_image(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4])
+    stage_only = "--stage-only" in sys.argv[5:]
+    pull_image(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], stage_only=stage_only)
 PYEOF
 chmod +x "$BEE_HOME/bin/pull_oci.py"
+
+# 4b. Write lightweight local Termux HTTP Updater Sidecar (1-click Web UI & Auto-Update)
+cat > "$BEE_HOME/bin/termux_updater.py" << 'UPDEOF'
+#!/usr/bin/env python3
+"""
+Lightweight local HTTP Updater Sidecar for BeE Printer Platform on Android (Termux).
+Listens on 127.0.0.1 only and implements the updater-sidecar contract (/health, /update, /jobs/{id})
+so the Web UI "Update now" button and Safe Auto-Update work seamlessly without git or Docker.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BEE_HOME = os.environ.get("BEE_HOME", os.path.expanduser("~/bee-server"))
+UPDATER_PORT = int(os.environ.get("BEE_UPDATER_PORT", "8787"))
+UPDATER_TOKEN = os.environ.get("BEE_UPDATER_TOKEN", "").strip()
+BEE_BIN = os.environ.get("BEE_BIN", os.path.join(os.environ.get("PREFIX", "/data/data/com.termux/files/usr"), "bin", "bee"))
+PULL_SCRIPT = os.path.join(BEE_HOME, "bin", "pull_oci.py")
+CACHE_DIR = os.path.join(BEE_HOME, "cache", "blobs")
+CORE_ROOTFS = os.path.join(BEE_HOME, "rootfs", "core")
+PRO_ROOTFS = os.path.join(BEE_HOME, "rootfs", "pro")
+
+_lock = threading.Lock()
+_jobs: dict[str, dict] = {}
+_active_job_id: str | None = None
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _redact(text: str) -> str:
+    if UPDATER_TOKEN:
+        text = text.replace(UPDATER_TOKEN, "[REDACTED]")
+    return text[-4000:]
+
+
+def _run_cmd(args: list[str], log_chunks: list[str]) -> None:
+    proc = subprocess.run(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.stdout:
+        log_chunks.append(proc.stdout)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Command failed (exit {proc.returncode}): {' '.join(args)}")
+
+
+def _execute_update_job(job_id: str) -> None:
+    global _active_job_id
+    log_chunks: list[str] = []
+    apps_stopped = False
+    try:
+        with _lock:
+            job = _jobs[job_id]
+            job["status"] = "pulling"
+            job["message"] = "Downloading latest BeE Core ARM64 image..."
+            job["steps"][0]["status"] = "running"
+
+        _run_cmd(
+            [sys.executable, PULL_SCRIPT, "lqdung95ntp/bee-core", "latest", CORE_ROOTFS, CACHE_DIR, "--stage-only"],
+            log_chunks,
+        )
+
+        with _lock:
+            job = _jobs[job_id]
+            job["steps"][0]["status"] = "completed"
+            job["steps"][1]["status"] = "running"
+            job["message"] = "Downloading latest BeE Pro ARM64 image..."
+            job["safe_log_tail"] = _redact("\n".join(log_chunks))
+
+        _run_cmd(
+            [sys.executable, PULL_SCRIPT, "lqdung95ntp/bee-pro", "latest", PRO_ROOTFS, CACHE_DIR, "--stage-only"],
+            log_chunks,
+        )
+
+        with _lock:
+            job = _jobs[job_id]
+            job["steps"][1]["status"] = "completed"
+            job["steps"][2]["status"] = "running"
+            job["status"] = "recreating"
+            job["message"] = "Swapping rootfs images and restarting BeE Core & Pro..."
+            job["safe_log_tail"] = _redact("\n".join(log_chunks))
+
+        # Give the UI one poll cycle to observe the recreating state before stopping Core
+        time.sleep(1.5)
+
+        _run_cmd([BEE_BIN, "_stop-apps"], log_chunks)
+        apps_stopped = True
+        _run_cmd([sys.executable, PULL_SCRIPT, "--activate-stage", CORE_ROOTFS], log_chunks)
+        _run_cmd([sys.executable, PULL_SCRIPT, "--activate-stage", PRO_ROOTFS], log_chunks)
+        _run_cmd([BEE_BIN, "_start-apps"], log_chunks)
+        apps_stopped = False
+
+        with _lock:
+            job = _jobs[job_id]
+            job["steps"][2]["status"] = "completed"
+            job["status"] = "completed"
+            job["exit_code"] = 0
+            job["finished_at"] = _utc_now()
+            job["message"] = "Update complete! BeE Core & Pro have restarted with the latest ARM64 images."
+            job["safe_log_tail"] = _redact("\n".join(log_chunks))
+    except Exception as exc:
+        if apps_stopped:
+            try:
+                _run_cmd([BEE_BIN, "_start-apps"], log_chunks)
+            except Exception:
+                pass
+        with _lock:
+            job = _jobs[job_id]
+            job["status"] = "failed"
+            job["exit_code"] = 1
+            job["finished_at"] = _utc_now()
+            job["message"] = str(exc)
+            job["safe_log_tail"] = _redact("\n".join(log_chunks))
+    finally:
+        with _lock:
+            if _active_job_id == job_id:
+                _active_job_id = None
+
+
+class UpdaterHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stdout.write(f"[{_utc_now()}] [termux-updater] {fmt % args}\n")
+        sys.stdout.flush()
+
+    def _send_json(self, status_code: int, body: dict) -> None:
+        payload = json.dumps(body).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _check_auth(self) -> bool:
+        if not UPDATER_TOKEN:
+            self._send_json(503, {"detail": "Updater token is not configured"})
+            return False
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            self._send_json(401, {"detail": "Missing bearer token"})
+            return False
+        provided = auth[len("Bearer "):].strip()
+        if not hmac.compare_digest(provided, UPDATER_TOKEN):
+            self._send_json(401, {"detail": "Invalid bearer token"})
+            return False
+        return True
+
+    def do_GET(self) -> None:
+        if not self._check_auth():
+            return
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send_json(
+                200,
+                {
+                    "ok": os.path.isfile(PULL_SCRIPT) and os.path.isfile(BEE_BIN),
+                    "service": "bee-termux-updater",
+                    "docker_available": False,
+                    "compose_file_available": False,
+                },
+            )
+            return
+        if path.startswith("/jobs/"):
+            job_id = path[len("/jobs/"):]
+            with _lock:
+                job = _jobs.get(job_id)
+                job_copy = json.loads(json.dumps(job)) if job else None
+            if job_copy is None:
+                self._send_json(404, {"detail": "Update job not found"})
+                return
+            self._send_json(200, job_copy)
+            return
+        self._send_json(404, {"detail": "Not found"})
+
+    def do_POST(self) -> None:
+        global _active_job_id
+        if not self._check_auth():
+            return
+        path = self.path.split("?", 1)[0]
+        if path != "/update":
+            self._send_json(404, {"detail": "Not found"})
+            return
+        content_len = int(self.headers.get("Content-Length", "0") or "0")
+        if content_len > 0:
+            self.rfile.read(content_len)
+        with _lock:
+            if _active_job_id is not None:
+                self._send_json(409, {"detail": "An update job is already running"})
+                return
+            job_id = f"termux_{int(time.time() * 1000)}"
+            _jobs[job_id] = {
+                "job_id": job_id,
+                "status": "queued",
+                "started_at": _utc_now(),
+                "finished_at": None,
+                "exit_code": None,
+                "message": "Termux update queued...",
+                "steps": [
+                    {"name": "Pull latest BeE Core image (ARM64)", "status": "pending"},
+                    {"name": "Pull latest BeE Pro image (ARM64)", "status": "pending"},
+                    {"name": "Swap rootfs & restart BeE Core and Pro", "status": "pending"},
+                ],
+                "safe_log_tail": "",
+            }
+            if len(_jobs) > 10:
+                oldest = next(iter(_jobs))
+                if oldest != job_id:
+                    _jobs.pop(oldest, None)
+            _active_job_id = job_id
+
+        worker = threading.Thread(target=_execute_update_job, args=(job_id,), daemon=True)
+        worker.start()
+        self._send_json(200, {"accepted": True, "job_id": job_id, "message": "Termux update started"})
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("127.0.0.1", UPDATER_PORT), UpdaterHandler)
+    print(f"[{_utc_now()}] [termux-updater] Listening on http://127.0.0.1:{UPDATER_PORT}", flush=True)
+    server.serve_forever()
+UPDEOF
+chmod +x "$BEE_HOME/bin/termux_updater.py"
 
 # 5. Generate persistent .env & BEE_DEVICE_ID (only on first install)
 ENV_FILE="$BEE_HOME/.env"
 if [ ! -f "$ENV_FILE" ]; then
     DEV_ID="BEE-DEV-$(python3 -c 'import secrets; print(secrets.token_hex(6).upper())')"
+    UPDATER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
     # Auto-detect Wi-Fi LAN IP & subnet reliably via Python UDP socket
     LAN_IP="$(python3 -c "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('8.8.8.8',80)); print(s.getsockname()[0])" 2>/dev/null || true)"
     SUBNET="192.168.1.0/24"
@@ -441,6 +692,8 @@ if [ ! -f "$ENV_FILE" ]; then
 # BeE Printer Platform Android Server Configuration
 BEE_PORT=8000
 BEE_PRO_PORT=8001
+BEE_UPDATER_PORT=8787
+BEE_UPDATER_TOKEN=${UPDATER_TOKEN}
 BEE_DEVICE_ID=${DEV_ID}
 DISCOVERY_EXTRA_SUBNETS=${SUBNET}
 TZ=Asia/Ho_Chi_Minh
@@ -449,6 +702,14 @@ EOF
     echo -e "${GREEN}[✓]${NC} Đã khởi tạo Device ID cố định: ${BOLD}${DEV_ID}${NC} (Subnet: ${SUBNET})"
 else
     echo -e "${GREEN}[✓]${NC} Giữ nguyên cấu hình hiện tại tại ${ENV_FILE}"
+    if ! grep -q '^BEE_UPDATER_PORT=' "$ENV_FILE"; then
+        echo "BEE_UPDATER_PORT=8787" >> "$ENV_FILE"
+    fi
+    if ! grep -q '^BEE_UPDATER_TOKEN=' "$ENV_FILE"; then
+        UPDATER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+        echo "BEE_UPDATER_TOKEN=${UPDATER_TOKEN}" >> "$ENV_FILE"
+        echo -e "${GREEN}[✓]${NC} Đã kích hoạt cấu hình cập nhật 1 chạm (Termux Updater Sidecar)."
+    fi
 fi
 
 # 6. Pull BOTH official ARM64 images (Core + Pro)
@@ -474,6 +735,8 @@ ENV_FILE="$BEE_HOME/.env"
 
 BEE_PORT="${BEE_PORT:-8000}"
 BEE_PRO_PORT="${BEE_PRO_PORT:-8001}"
+BEE_UPDATER_PORT="${BEE_UPDATER_PORT:-8787}"
+BEE_UPDATER_TOKEN="${BEE_UPDATER_TOKEN:-}"
 BEE_DEVICE_ID="${BEE_DEVICE_ID:-}"
 DISCOVERY_EXTRA_SUBNETS="${DISCOVERY_EXTRA_SUBNETS:-192.168.1.0/24}"
 TZ="${TZ:-Asia/Ho_Chi_Minh}"
@@ -503,6 +766,10 @@ build_proc_binds() {
 run_core_once() {
     local proc_binds
     proc_binds="$(build_proc_binds)"
+    local self_update_flag="false"
+    if [ -n "$BEE_UPDATER_TOKEN" ]; then
+        self_update_flag="true"
+    fi
     unset LD_PRELOAD
     # shellcheck disable=SC2086
     proot \
@@ -531,12 +798,24 @@ run_core_once() {
             LOG_DIR="/app/logs" \
             MPLCONFIGDIR="/tmp/matplotlib" \
             PORT="$BEE_PORT" \
+            BEE_RUNTIME="termux" \
             BEE_PRO_URL="http://127.0.0.1:${BEE_PRO_PORT}" \
             BEE_DEVICE_ID="$BEE_DEVICE_ID" \
             DISCOVERY_EXTRA_SUBNETS="$DISCOVERY_EXTRA_SUBNETS" \
-            SELF_UPDATE_ENABLED="false" \
+            SELF_UPDATE_ENABLED="$self_update_flag" \
+            UPDATER_MODE="updater-sidecar" \
+            UPDATER_URL="http://127.0.0.1:${BEE_UPDATER_PORT}" \
+            UPDATER_TOKEN="$BEE_UPDATER_TOKEN" \
             TZ="$TZ" \
         /usr/local/bin/python -m uvicorn backend.app.main:app --host 0.0.0.0 --port "$BEE_PORT" --loop asyncio
+}
+
+run_updater_once() {
+    BEE_HOME="$BEE_HOME" \
+    BEE_UPDATER_PORT="$BEE_UPDATER_PORT" \
+    BEE_UPDATER_TOKEN="$BEE_UPDATER_TOKEN" \
+    BEE_BIN="$PREFIX/bin/bee" \
+    python3 "$BEE_HOME/bin/termux_updater.py"
 }
 
 run_pro_once() {
@@ -592,6 +871,8 @@ watchdog_loop() {
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] [watchdog] Starting BeE ${svc}..." >> "$log_file"
         if [ "$svc" = "core" ]; then
             run_core_once >> "$log_file" 2>&1 &
+        elif [ "$svc" = "updater" ]; then
+            run_updater_once >> "$log_file" 2>&1 &
         else
             run_pro_once >> "$log_file" 2>&1 &
         fi
@@ -637,7 +918,7 @@ stop_service() {
     fi
 }
 
-cmd_start() {
+cmd_start_apps() {
     mkdir -p "$BEE_HOME/run" "$BEE_HOME/logs" "$BEE_HOME/tmp/core" "$BEE_HOME/tmp/pro" "$BEE_HOME/shm/core" "$BEE_HOME/shm/pro"
     command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock || true
 
@@ -653,6 +934,22 @@ cmd_start() {
     else
         echo -e "${CYAN}[*]${NC} Đang khởi động BeE Pro Sidecar (port ${BEE_PRO_PORT})..."
         nohup "$PREFIX/bin/bee" _watchdog pro >/dev/null 2>&1 &
+    fi
+}
+
+cmd_stop_apps() {
+    stop_service pro
+    stop_service core
+}
+
+cmd_start() {
+    cmd_start_apps
+
+    if [ -n "$BEE_UPDATER_TOKEN" ] && [ -f "$BEE_HOME/bin/termux_updater.py" ]; then
+        if ! is_running updater; then
+            echo -e "${CYAN}[*]${NC} Đang khởi động BeE Termux Updater Sidecar (127.0.0.1:${BEE_UPDATER_PORT})..."
+            nohup "$PREFIX/bin/bee" _watchdog updater >/dev/null 2>&1 &
+        fi
     fi
 
     echo -n "⏳ Đang chờ Core & Pro sẵn sàng"
@@ -676,9 +973,9 @@ cmd_start() {
 }
 
 cmd_stop() {
-    echo -e "${YELLOW}[*]${NC} Đang dừng BeE Core & BeE Pro..."
-    stop_service pro
-    stop_service core
+    echo -e "${YELLOW}[*]${NC} Đang dừng BeE Core, BeE Pro & Updater..."
+    cmd_stop_apps
+    stop_service updater
     command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock || true
     echo -e "${GREEN}[✓]${NC} Đã dừng toàn bộ server."
 }
@@ -703,6 +1000,10 @@ cmd_status() {
         echo -e "  Pro  (:${BEE_PRO_PORT}):  ${RED}● STOPPED${NC}"
     fi
 
+    if is_running updater; then
+        echo -e "  Updater:     ${GREEN}● RUNNING (127.0.0.1:${BEE_UPDATER_PORT})${NC}"
+    fi
+
     echo -e "  Device ID:   ${BOLD}${BEE_DEVICE_ID}${NC}"
     echo -e "  Truy cập LAN: ${GREEN}${BOLD}http://${ip}:${BEE_PORT}${NC}"
     echo -e "  Trên máy này: ${GREEN}http://127.0.0.1:${BEE_PORT}${NC}"
@@ -711,30 +1012,33 @@ cmd_status() {
 cmd_logs() {
     local target="${1:-all}"
     case "$target" in
-        core) tail -n 80 -f "$BEE_HOME/logs/core.log" ;;
-        pro)  tail -n 80 -f "$BEE_HOME/logs/pro.log" ;;
-        *)    tail -n 50 -f "$BEE_HOME/logs/core.log" "$BEE_HOME/logs/pro.log" ;;
+        core)    tail -n 80 -f "$BEE_HOME/logs/core.log" ;;
+        pro)     tail -n 80 -f "$BEE_HOME/logs/pro.log" ;;
+        updater) tail -n 80 -f "$BEE_HOME/logs/updater.log" ;;
+        *)       tail -n 50 -f "$BEE_HOME/logs/core.log" "$BEE_HOME/logs/pro.log" ;;
     esac
 }
 
 cmd_update() {
     echo -e "${CYAN}[*]${NC} Đang cập nhật bản mới nhất từ GHCR (dữ liệu & license được giữ nguyên)..."
-    cmd_stop
+    cmd_stop_apps
     python3 "$BEE_HOME/bin/pull_oci.py" "lqdung95ntp/bee-core" "latest" "$BEE_HOME/rootfs/core" "$BEE_HOME/cache/blobs"
     python3 "$BEE_HOME/bin/pull_oci.py" "lqdung95ntp/bee-pro" "latest" "$BEE_HOME/rootfs/pro" "$BEE_HOME/cache/blobs"
     cmd_start
 }
 
 case "${1:-status}" in
-    start)    cmd_start ;;
-    stop)     cmd_stop ;;
-    restart)  cmd_stop; cmd_start ;;
-    status)   cmd_status ;;
-    logs)     cmd_logs "${2:-all}" ;;
-    update)   cmd_update ;;
-    _watchdog) watchdog_loop "$2" ;;
+    start)       cmd_start ;;
+    stop)        cmd_stop ;;
+    restart)     cmd_stop; cmd_start ;;
+    status)      cmd_status ;;
+    logs)        cmd_logs "${2:-all}" ;;
+    update)      cmd_update ;;
+    _watchdog)   watchdog_loop "$2" ;;
+    _stop-apps)  cmd_stop_apps ;;
+    _start-apps) cmd_start_apps ;;
     *)
-        echo "Cách dùng: bee {start|stop|restart|status|logs [core|pro]|update}"
+        echo "Cách dùng: bee {start|stop|restart|status|logs [core|pro|updater]|update}"
         exit 1
         ;;
 esac
@@ -752,8 +1056,8 @@ bee start
 BOOTEOF
 chmod +x "$HOME/.termux/boot/start-bee.sh"
 
-# Start the server right away!
-bee start
+# Restart server so fresh installs start and existing installs pick up new rootfs & updater sidecar!
+bee restart
 
 echo ""
 echo -e "${GREEN}${BOLD}================================================================================"

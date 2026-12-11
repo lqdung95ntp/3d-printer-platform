@@ -3303,7 +3303,8 @@ export interface UpdateCheckResult {
 	message?: string;
 	is_docker?: boolean;
 	is_ha_addon?: boolean;
-	update_method?: "docker" | "git" | "ha_addon";
+	is_termux?: boolean;
+	update_method?: "docker" | "git" | "ha_addon" | "termux";
 	compose_dir_detected?: string | null;
 }
 
@@ -6942,6 +6943,7 @@ export const api = {
 			status?: UpdateStatus;
 			is_docker?: boolean;
 			is_ha_addon?: boolean;
+			is_termux?: boolean;
 		}>("/updates/apply", {
 			method: "POST",
 		}),

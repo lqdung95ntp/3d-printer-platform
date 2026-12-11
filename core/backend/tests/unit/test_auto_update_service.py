@@ -144,3 +144,17 @@ async def test_trigger_update_execution_uses_watchtower_when_configured(service)
         assert res["accepted"] is True
         assert res["mode"] == "watchtower"
         mock_wt.assert_awaited_once_with("http://watchtower:8080", "wt-token")
+
+
+@pytest.mark.asyncio
+async def test_trigger_update_execution_skips_git_on_termux_without_sidecar(service):
+    mock_db = AsyncMock()
+    with (
+        patch("backend.app.services.auto_update.app_settings.self_update_enabled", False, create=True),
+        patch("backend.app.api.routes.updates._is_termux_environment", return_value=True),
+        patch("backend.app.api.routes.updates._is_docker_environment", return_value=False),
+        patch("backend.app.api.routes.updates._perform_update", new_callable=AsyncMock) as mock_git,
+    ):
+        res = await service._trigger_update_execution(mock_db, "v1.2.3")
+        assert "Termux" in res["message"]
+        mock_git.assert_not_called()

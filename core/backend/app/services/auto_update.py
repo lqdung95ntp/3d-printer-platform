@@ -294,6 +294,7 @@ class AutoUpdateService:
         """Trigger the update through Watchtower, Docker Sidecar, or git updater."""
         from backend.app.api.routes.updates import (
             _is_docker_environment,
+            _is_termux_environment,
             _perform_update,
             _resolve_self_update_backend,
             trigger_watchtower_update,
@@ -317,6 +318,12 @@ class AutoUpdateService:
                 return res.json()
         else:
             # Fallback to local git update if bare-metal
+            if _is_termux_environment():
+                logger.warning(
+                    "[AutoUpdate] Running on Android (Termux) without Termux self-updater sidecar configured. "
+                    "Run 'bee update' in Termux or re-run install-android.sh to enable 1-click updates."
+                )
+                return {"message": "Termux updater backend not configured"}
             if not _is_docker_environment():
                 asyncio.create_task(_perform_update(target_ref))
                 return {"message": "Local git update started"}

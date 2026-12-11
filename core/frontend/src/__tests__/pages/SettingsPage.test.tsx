@@ -399,6 +399,95 @@ describe('SettingsPage', () => {
         confirmSpy.mockRestore();
       }
     });
+
+    it('shows the bee update command for Termux deployments without self-update sidecar', async () => {
+      await renderWithUpdateCheck({
+        update_available: true,
+        current_version: '0.2.4',
+        latest_version: '0.2.5',
+        release_name: '0.2.5',
+        release_notes: '',
+        release_url: 'https://example.invalid/r',
+        published_at: '2099-01-01T00:00:00Z',
+        is_docker: false,
+        is_ha_addon: false,
+        is_termux: true,
+        update_method: 'termux',
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('bee update')).toBeInTheDocument();
+      });
+      expect(screen.queryByText('docker compose pull && docker compose up -d')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /install update/i })).not.toBeInTheDocument();
+    });
+
+    it('shows the Update now button and triggers Termux self-update when available', async () => {
+      const user = userEvent.setup();
+      let triggered = false;
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+      server.use(
+        http.get('/api/v1/updates/self-update/status', () =>
+          HttpResponse.json({
+            enabled: true,
+            available: true,
+            reason: null,
+            mode: 'updater-sidecar',
+            health: {
+              ok: true,
+              service: 'bee-termux-updater',
+              docker_available: false,
+              compose_file_available: false,
+            },
+          }),
+        ),
+        http.post('/api/v1/updates/self-update', () => {
+          triggered = true;
+          return HttpResponse.json({
+            accepted: true,
+            job_id: 'termux_123',
+            message: 'Termux update started',
+          });
+        }),
+        http.get('/api/v1/updates/self-update/jobs/termux_123', () =>
+          HttpResponse.json({
+            job_id: 'termux_123',
+            status: 'pulling',
+            message: 'Downloading latest BeE Core ARM64 image...',
+            steps: [
+              { name: 'Pull latest BeE Core image (ARM64)', status: 'running' },
+            ],
+          }),
+        ),
+      );
+
+      try {
+        await renderWithUpdateCheck({
+          update_available: true,
+          current_version: '0.2.4',
+          latest_version: '0.2.5',
+          release_name: '0.2.5',
+          release_notes: '',
+          release_url: 'https://example.invalid/r',
+          published_at: '2099-01-01T00:00:00Z',
+          is_docker: false,
+          is_ha_addon: false,
+          is_termux: true,
+          update_method: 'termux',
+        });
+
+        const updateBtn = await screen.findByRole('button', { name: /update now/i });
+        expect(screen.getByText(/termux self-update is active/i)).toBeInTheDocument();
+
+        await user.click(updateBtn);
+        await waitFor(() => {
+          expect(triggered).toBe(true);
+        });
+      } finally {
+        confirmSpy.mockRestore();
+      }
+    });
   });
 
   describe('tabs navigation', () => {

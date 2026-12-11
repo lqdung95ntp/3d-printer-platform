@@ -45,16 +45,16 @@ const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 const BRAND_ICONS = {
 	light: {
-		favicon16: "/img/favicon-16x16.png",
-		favicon32: "/img/favicon-32x32.png",
-		appleTouchIcon: "/img/apple-touch-icon.png",
-		startupImage: "/img/android-chrome-512x512.png",
+		favicon16: "/img/favicon-16x16.png?v=bee2",
+		favicon32: "/img/favicon-32x32.png?v=bee2",
+		appleTouchIcon: "/img/apple-touch-icon.png?v=bee2",
+		startupImage: "/img/android-chrome-512x512.png?v=bee2",
 	},
 	dark: {
-		favicon16: "/img/favicon-16x16-dark.png",
-		favicon32: "/img/favicon-32x32-dark.png",
-		appleTouchIcon: "/img/apple-touch-icon-dark.png",
-		startupImage: "/img/android-chrome-512x512-dark.png",
+		favicon16: "/img/favicon-16x16-dark.png?v=bee2",
+		favicon32: "/img/favicon-32x32-dark.png?v=bee2",
+		appleTouchIcon: "/img/apple-touch-icon-dark.png?v=bee2",
+		startupImage: "/img/android-chrome-512x512-dark.png?v=bee2",
 	},
 } satisfies Record<"light" | "dark", Record<string, string>>;
 

@@ -2713,12 +2713,20 @@ export default {
 		updateAvailableVersion: "Update available: v{{version}}",
 		releaseNotes: "Release Notes",
 		updateViaDocker: "Update via Docker Compose:",
+		updateViaTermux:
+			"Update this Android (Termux) installation by running the following command in Termux:",
+		updateViaTermuxHint:
+			"To enable 1-click updates from this page on Termux, re-run install-android.sh (all data and licenses are preserved).",
 		selfUpdateAvailable:
 			"Self-update is enabled. BeE Printer Platform will pull the newest Docker image and restart this container.",
 		selfUpdateWatchtowerAvailable:
 			"Watchtower self-update is active. Clicking Update now will pull the latest Docker images (Core & Pro) and restart containers automatically.",
+		selfUpdateTermuxAvailable:
+			"Termux self-update is active. Clicking Update now will pull the latest ARM64 images (Core & Pro) and restart BeE automatically.",
 		selfUpdateConfirm:
 			"BeE Printer Platform will pull the latest update image and restart the containers. The interface may disconnect for 30–90 seconds. Continue?",
+		selfUpdateTermuxConfirm:
+			"BeE Printer Platform will download the latest Core & Pro images and restart on Termux. The interface may disconnect for 1–3 minutes. Continue?",
 		selfUpdateStarted: "Update started",
 		selfUpdateCompleted:
 			"Update command completed. BeE Printer Platform is restarting...",
@@ -2989,7 +2997,14 @@ export default {
 			powerOff: "Power Off",
 			enablePrinter: "Enable Smart Power",
 			disablePrinter: "Disable Smart Power",
+			toggleLabel: "Smart Power",
+			autoOffOn: "Auto-Off ON",
+			disabled: "Disabled",
+			engineActive: "Engine Active",
 			saveSuccess: "Smart Power settings saved successfully!",
+			saveFailed: "Failed to save settings",
+			printerConfigUpdated: "Updated printer configuration",
+			printerConfigFailed: "Failed to update printer configuration",
 		},
 	},
 

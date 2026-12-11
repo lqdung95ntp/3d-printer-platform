@@ -1,17 +1,20 @@
 // BeE Printer Farm Service Worker
-const CACHE_NAME = 'bee-printer-farm-v2';
-const STATIC_CACHE = 'bee-printer-farm-static-v2';
+const CACHE_NAME = 'bee-printer-farm-v3';
+const STATIC_CACHE = 'bee-printer-farm-static-v3';
 
 // Static assets to cache on install
 const STATIC_ASSETS = [
   '/',
-  '/manifest.json',
+  '/manifest.json?v=bee2',
+  '/favicon.ico?v=bee2',
   '/img/favicon.png',
-  '/img/favicon-16x16.png',
-  '/img/favicon-32x32.png',
-  '/img/android-chrome-192x192.png',
-  '/img/android-chrome-512x512.png',
-  '/img/apple-touch-icon.png',
+  '/img/favicon-16x16.png?v=bee2',
+  '/img/favicon-32x32.png?v=bee2',
+  '/img/favicon-16x16-dark.png?v=bee2',
+  '/img/favicon-32x32-dark.png?v=bee2',
+  '/img/android-chrome-192x192.png?v=bee2',
+  '/img/android-chrome-512x512.png?v=bee2',
+  '/img/apple-touch-icon.png?v=bee2',
   '/img/printbuddy_logo_dark_transparent.png',
   // Self-hosted Inter font (#1460) - cached so the UI renders offline.
   '/fonts/inter-latin.woff2',
@@ -95,7 +98,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static assets - cache first, then network
+  // Static assets - stale-while-revalidate so branding/favicon updates propagate
+  // automatically without browsers staying stuck on stale cached icons.
   if (
     url.pathname.startsWith('/img/') ||
     url.pathname.startsWith('/icons/') ||
@@ -108,19 +112,18 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       caches.match(request).then((cached) => {
-        if (cached) {
-          return cached;
-        }
-        return fetch(request).then((response) => {
-          // Cache successful responses
-          if (response.ok) {
-            const clone = response.clone();
-            caches.open(STATIC_CACHE).then((cache) => {
-              cache.put(request, clone);
-            });
-          }
-          return response;
-        });
+        const networkFetch = fetch(request)
+          .then((response) => {
+            if (response.ok) {
+              const clone = response.clone();
+              caches.open(STATIC_CACHE).then((cache) => {
+                cache.put(request, clone);
+              });
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || networkFetch;
       })
     );
     return;
@@ -182,8 +185,8 @@ self.addEventListener('push', (event) => {
   const data = event.data.json();
   const options = {
     body: data.body || 'New notification from BeE Printer Farm',
-    icon: '/img/android-chrome-192x192.png',
-    badge: '/img/favicon-32x32.png',
+    icon: '/img/android-chrome-192x192.png?v=bee2',
+    badge: '/img/favicon-32x32.png?v=bee2',
     vibrate: [100, 50, 100],
     data: {
       url: data.url || '/',

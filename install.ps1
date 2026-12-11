@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # BeE Printer Platform - Official 1-Command Windows PowerShell Installer
 # Supported OS: Windows 10, Windows 11 (PowerShell 5.1+)
 # Website: https://beestemsolutions.com.vn
@@ -8,21 +8,31 @@ $ErrorActionPreference = "Stop"
 
 Write-Host ""
 Write-Host "================================================================================" -ForegroundColor Cyan
-Write-Host "          BeE PRINTER PLATFORM - TRUNG TÂM QUẢN LÝ MÁY IN 3D                    " -ForegroundColor Cyan
+Write-Host "          BeE PRINTER PLATFORM - TRUNG TAM QUAN LY MAY IN 3D                    " -ForegroundColor Cyan
 Write-Host "                     Powered by BeE STEM Solutions                              " -ForegroundColor Cyan
 Write-Host "================================================================================" -ForegroundColor Cyan
 Write-Host ""
 
 # 0. Check & Auto-Enable WSL2 / Virtual Machine Platform (Required by Docker Desktop on Windows)
+Write-Host "[1/6] Kiem tra trang thai Docker & moi truong Windows..." -ForegroundColor Cyan
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $needsReboot = $false
 $dockerRunning = $false
+$dockerInstalled = [bool](Get-Command docker -ErrorAction SilentlyContinue)
 
 $prevErrorAction = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
-if (Get-Command docker -ErrorAction SilentlyContinue) {
+if ($dockerInstalled) {
+    Write-Host "   - Phat hien Docker CLI, dang kiem tra ket noi Docker Engine (co the mat vai giay)..."
     $null = & docker info 2>$null
-    if ($LASTEXITCODE -eq 0) { $dockerRunning = $true }
+    if ($LASTEXITCODE -eq 0) {
+        $dockerRunning = $true
+        Write-Host "[OK] Docker Engine dang hoat dong san sang." -ForegroundColor Green
+    } else {
+        Write-Host "[!] Docker CLI da co nhung Docker Engine chua chay hoac chua san sang." -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "[!] Chua phat hien Docker CLI tren may nay." -ForegroundColor Yellow
 }
 $ErrorActionPreference = $prevErrorAction
 
@@ -32,6 +42,7 @@ if (-not $dockerRunning) {
         $requiredFeatures = @("VirtualMachinePlatform", "Microsoft-Windows-Subsystem-Linux")
         foreach ($featureName in $requiredFeatures) {
             try {
+                Write-Host "   - Dang kiem tra tinh nang: $featureName ..."
                 $feature = Get-WindowsOptionalFeature -Online -FeatureName $featureName -ErrorAction Stop
                 if ($feature.State -eq "EnablePending") {
                     Write-Host "[!] Tinh nang '$featureName' da duoc bat nhung dang cho khoi dong lai Windows." -ForegroundColor Yellow
@@ -41,12 +52,15 @@ if (-not $dockerRunning) {
                     $null = Enable-WindowsOptionalFeature -Online -FeatureName $featureName -All -NoRestart -ErrorAction Stop
                     Write-Host "[OK] Da bat tinh nang '$featureName'." -ForegroundColor Green
                     $needsReboot = $true
+                } else {
+                    Write-Host "   [OK] Tinh nang '$featureName' da duoc bat." -ForegroundColor Green
                 }
             } catch {
                 Write-Host "[!] Khong the tu dong kiem tra/bat '$featureName': $($_.Exception.Message)" -ForegroundColor Yellow
             }
         }
         if (-not $needsReboot -and (Get-Command wsl -ErrorAction SilentlyContinue)) {
+            Write-Host "   - Dang cau hinh WSL mac dinh phien ban 2..."
             $prevErrorAction = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
             & wsl --set-default-version 2 2>$null | Out-Null
@@ -59,13 +73,16 @@ if (-not $dockerRunning) {
 }
 
 # 1. Check and Auto-Install Docker Desktop on Windows
+$dockerJustInstalled = $false
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    Write-Host "[2/6] Cai dat & khoi dong Docker Desktop..." -ForegroundColor Cyan
     Write-Host "[!] Docker chua duoc cai dat tren may nay." -ForegroundColor Yellow
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         Write-Host "Dang tu dong cai dat Docker Desktop qua winget..." -ForegroundColor Cyan
         try {
             winget install -e --id Docker.DockerDesktop --accept-source-agreements --accept-package-agreements
             Write-Host "[OK] Da cai dat Docker Desktop thanh cong!" -ForegroundColor Green
+            $dockerJustInstalled = $true
         } catch {
             Write-Host "[!] Winget gap su co, chuyen sang tai truc tiep tu may chu Docker..." -ForegroundColor Yellow
         }
@@ -81,6 +98,7 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
             Start-Process -FilePath $installerPath -ArgumentList "install", "--quiet" -Wait
             Remove-Item $installerPath -Force -ErrorAction SilentlyContinue
             Write-Host "[OK] Cai dat Docker Desktop hoan tat!" -ForegroundColor Green
+            $dockerJustInstalled = $true
         }
     }
 
@@ -109,10 +127,11 @@ if ($needsReboot) {
 }
 
 # 2. Check and start Docker Desktop if not running
-if (-not $dockerRunning) {
+if (-not $dockerRunning -and $dockerJustInstalled) {
     $prevErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     if (Get-Command docker -ErrorAction SilentlyContinue) {
+        Write-Host "   - Dang kiem tra ket noi Docker Engine sau khi cai dat..."
         $null = & docker info 2>$null
         if ($LASTEXITCODE -eq 0) { $dockerRunning = $true }
     }
@@ -120,7 +139,13 @@ if (-not $dockerRunning) {
 }
 
 if (-not $dockerRunning) {
-    Write-Host "Dang khoi dong Docker Desktop..." -ForegroundColor Cyan
+    Write-Host "[2/6] Dang khoi dong Docker Desktop..." -ForegroundColor Cyan
+    Write-Host "--------------------------------------------------------------------------------" -ForegroundColor Yellow
+    Write-Host "[LUU Y] Neu cua so Docker Desktop hien len:" -ForegroundColor Yellow
+    Write-Host "   1. Bam 'Accept' de chap nhan dieu khoan (neu co)." -ForegroundColor Yellow
+    Write-Host "   2. Bam 'Continue without signing in' hoac 'Skip' (KHONG bat buoc dang nhap)." -ForegroundColor Yellow
+    Write-Host "   3. Cho goc duoi trai Docker Desktop hien xanh 'Engine running'." -ForegroundColor Yellow
+    Write-Host "--------------------------------------------------------------------------------" -ForegroundColor Yellow
     $dockerPath = "${env:ProgramFiles}\Docker\Docker\Docker Desktop.exe"
     if (Test-Path $dockerPath) {
         Start-Process $dockerPath
@@ -128,7 +153,7 @@ if (-not $dockerRunning) {
     Write-Host -NoNewline "Dang cho Docker daemon san sang"
     $prevErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    for ($i = 0; $i -lt 35; $i++) {
+    for ($i = 1; $i -le 40; $i++) {
         Start-Sleep -Seconds 3
         $null = & docker info 2>$null
         if ($LASTEXITCODE -eq 0) {
@@ -138,35 +163,46 @@ if (-not $dockerRunning) {
             break
         }
         Write-Host -NoNewline "."
+        if ($i % 5 -eq 0) {
+            Write-Host -NoNewline " ($($i * 3)s/120s)"
+        }
     }
     $ErrorActionPreference = $prevErrorAction
     if (-not $dockerRunning) {
         Write-Host ""
-        Write-Host "[!] Docker Desktop chua san sang hoac bao loi 'Virtual Machine Platform is not enabled'." -ForegroundColor Yellow
-        Write-Host "Vui long mo PowerShell bang quyen Administrator (Run as Administrator) va chay:" -ForegroundColor Cyan
-        Write-Host "   Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart" -ForegroundColor White
-        Write-Host "   Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux -NoRestart" -ForegroundColor White
-        Write-Host "Sau do KHOI DONG LAI WINDOWS (Restart) va chay lai lenh cai dat 1 dong nay." -ForegroundColor Yellow
+        Write-Host "[!] Docker Desktop chua san sang sau 120 giay." -ForegroundColor Yellow
+        Write-Host "Vui long kiem tra 2 buoc sau:" -ForegroundColor Cyan
+        Write-Host "   1. Mo Docker Desktop -> bam 'Accept' -> chon 'Continue without signing in' (hoac 'Skip') va cho 'Engine running'." -ForegroundColor White
+        Write-Host "   2. Neu Docker bao loi 'Virtual Machine Platform is not enabled', mo PowerShell bang 'Run as Administrator' va chay:" -ForegroundColor White
+        Write-Host "      Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart" -ForegroundColor White
+        Write-Host "      Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux -NoRestart" -ForegroundColor White
+        Write-Host "      Sau do KHOI DONG LAI WINDOWS (Restart) va chay lai lenh cai dat 1 dong nay." -ForegroundColor Yellow
         exit 1
     }
+} else {
+    Write-Host "[2/6] Docker Desktop da san sang, dang kiem tra Docker Compose..." -ForegroundColor Cyan
 }
 
 # 3. Check Docker Compose
 $composeCmd = "docker compose"
+Write-Host "   - Dang kiem tra Docker Compose..."
 try {
     $null = docker compose version 2>$null
+    Write-Host "[OK] Docker Compose san sang." -ForegroundColor Green
 } catch {
     Write-Host "[X] Khong tim thay Docker Compose. Vui long cap nhat Docker Desktop." -ForegroundColor Red
     exit 1
 }
 
 # 4. Prepare Clean Installation Directory ($env:USERPROFILE\3d-printer-platform) & Clean Old Docker Resources
+Write-Host "[3/6] Chuan bi thu muc cai dat & don dep tai nguyen cu..." -ForegroundColor Cyan
 $currentPath = (Get-Location).Path
 $winDir = if ($env:WINDIR) { $env:WINDIR } else { "C:\Windows" }
 $winDirTrimmed = $winDir.TrimEnd('\')
 $inWindowsDir = ($currentPath -ieq $winDirTrimmed) -or $currentPath.StartsWith("$winDirTrimmed\", [System.StringComparison]::OrdinalIgnoreCase)
 
 $installDir = Join-Path $env:USERPROFILE "3d-printer-platform"
+Write-Host "   - Thu muc cai dat: $installDir"
 if ($inWindowsDir) {
     Write-Host "[!] Phat hien dang chay trong thu muc he thong ($currentPath)." -ForegroundColor Yellow
     Write-Host "Tu dong chuyen thu muc cai dat sang: $installDir" -ForegroundColor Cyan
@@ -220,6 +256,10 @@ if ($existingImageIds.Count -gt 0) {
     Write-Host "[OK] Da xoa image BeE cu thanh cong!" -ForegroundColor Green
 }
 
+if (-not $removedAnyContainer -and $existingImageIds.Count -eq 0) {
+    Write-Host "   [OK] Khong co container/image cu can don dep." -ForegroundColor Green
+}
+
 $ErrorActionPreference = $prevErrorAction
 
 if ($removedAnyContainer) {
@@ -260,6 +300,7 @@ Set-Location $installDir
 # 4.3. Download fresh BeE Printer Platform files
 Write-Host "Dang tai ma nguon BeE Printer Platform tu GitHub..." -ForegroundColor Cyan
 if (Get-Command git -ErrorAction SilentlyContinue) {
+    Write-Host "   - Dang tai ma nguon qua Git..."
     $prevErrorAction = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     & git clone --depth=1 https://github.com/lqdung95ntp/3d-printer-platform.git . 2>$null
@@ -267,6 +308,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
 }
 
 if (-not (Test-Path "docker-compose.yml")) {
+    Write-Host "   - Dang tai goi ma nguon ZIP tu GitHub..."
     $zipUrl = "https://github.com/lqdung95ntp/3d-printer-platform/archive/refs/heads/main.zip"
     $zipFile = "$env:TEMP\bee_repo.zip"
     $extractDir = "$env:TEMP\bee_extracted"
@@ -290,6 +332,7 @@ if (-not (Test-Path "docker-compose.yml")) {
 Write-Host "[OK] Da chuan bi ma nguon tai: $(Get-Location)" -ForegroundColor Green
 
 # 5. Setup Directories & .env
+Write-Host "[4/6] Cau hinh thu muc du lieu & file .env..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path "data/core", "data/pro", "logs" | Out-Null
 
 $envFilePath = Join-Path (Get-Location).Path ".env"
@@ -354,8 +397,10 @@ if (Test-Path $envFilePath) {
         $beePort = $matches[1]
     }
 }
+Write-Host "[OK] File cau hinh .env san sang (Cong: $beePort)." -ForegroundColor Green
 
 # 6. Launch System
+Write-Host "[5/6] Tai Docker images moi nhat & khoi dong he thong..." -ForegroundColor Cyan
 Write-Host "Dang tai container images moi nhat tu GitHub Packages..." -ForegroundColor Cyan
 docker compose pull
 if ($LASTEXITCODE -ne 0) {
@@ -379,7 +424,7 @@ $maxWaitChecks = 30 # Up to ~60 seconds
 $prevErrorAction = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
 
-for ($i = 0; $i -lt $maxWaitChecks; $i++) {
+for ($i = 1; $i -le $maxWaitChecks; $i++) {
     Start-Sleep -Seconds 2
     $inspectInfo = (& docker inspect --format "{{.State.Status}}|{{.RestartCount}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" bee-platform-core 2>$null)
     if ($LASTEXITCODE -eq 0 -and $inspectInfo) {
@@ -411,6 +456,9 @@ for ($i = 0; $i -lt $maxWaitChecks; $i++) {
         }
     }
     Write-Host -NoNewline "."
+    if ($i % 5 -eq 0) {
+        Write-Host -NoNewline " ($($i * 2)s/60s)"
+    }
 }
 Write-Host ""
 
@@ -439,6 +487,7 @@ if (-not $coreReady) {
 Write-Host "[OK] Container bee-platform-core da chay on dinh va san sang tren cong ${beePort}!" -ForegroundColor Green
 
 # 7. Detect Local / LAN IP Address
+Write-Host "[6/6] Kiem tra dia chi mang & cau hinh truy cap tu xa..." -ForegroundColor Cyan
 $serverIp = "localhost"
 try {
     $foundIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { 
@@ -471,7 +520,7 @@ if ($tsCmd) {
 }
 
 if ($tailscaleIp) {
-    Write-Host "[✓] Da phat hien ket noi Tailscale (IP: $tailscaleIp)" -ForegroundColor Green
+    Write-Host "[OK] Da phat hien ket noi Tailscale (IP: $tailscaleIp)" -ForegroundColor Green
 } else {
     Write-Host ""
     Write-Host "--------------------------------------------------------------------------------" -ForegroundColor Cyan
